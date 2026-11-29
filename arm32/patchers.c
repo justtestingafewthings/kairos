@@ -97,13 +97,72 @@ static int ib32_patch_ios2_bootargs_selection(struct iboot_img *image, void *loa
     return 1;
 }
 
+static int ib32_patch_short_restore_boot_args(struct iboot_img *image, const char *boot_args) {
+    uint8_t *bytes = image->buf;
+    const char *suffix = " rd=md0";
+    if (image->len < sizeof(" rd=md0")) return 0;
+    uint8_t *original = ib32_memstr(bytes, image->len, suffix);
+    if (!original || (size_t)(original - bytes) > image->len - sizeof(" rd=md0") ||
+        original[sizeof(" rd=md0") - 1] != 0) return 0;
+    uint8_t *literal = ib32_iboot_memmem(image, original);
+    if (!literal || literal < bytes + 0x1004 || literal + 4 > bytes + image->len) return 0;
+    uint32_t address = (uint32_t)IB32_ADDRESS(image, original);
+    if (memmem(literal + 4, bytes + image->len - (literal + 4), &address, 4)) return 0;
+
+    uint32_t key_address, empty_address;
+    memcpy(&key_address, literal - 8, 4);
+    memcpy(&empty_address, literal - 4, 4);
+    uint32_t base = ib32_get_iboot_base_address(bytes);
+    if (key_address < base || key_address - base > image->len - sizeof("boot-args") ||
+        memcmp(bytes + key_address - base, "boot-args", sizeof("boot-args")) ||
+        empty_address < base || empty_address - base >= image->len ||
+        bytes[empty_address - base] != 0) return 0;
+
+    uint8_t *load = ib32_ldr_to(literal);
+    if (!load || load < bytes + 0x10 || load + 2 > bytes + image->len ||
+        ib32_ldr_to(literal - 4) != load - 0x10) return 0;
+    uint16_t instruction;
+    memcpy(&instruction, load - 0x10, 2);
+    if ((instruction & 0xff00) != 0x4d00) return 0; /* ldr r5, =empty */
+    memcpy(&instruction, load - 0xe, 2);
+    if (instruction != 0x2800) return 0; /* cmp r0, #0 */
+    memcpy(&instruction, load - 0xc, 2);
+    if (instruction != 0xbf18) return 0; /* it ne */
+    memcpy(&instruction, load - 0xa, 2);
+    if (instruction != 0x4605) return 0; /* movne r5, r0 */
+    memcpy(&instruction, load - 8, 2);
+    if (instruction != 0x4628) return 0; /* mov r0, r5 */
+    memcpy(&instruction, load, 2);
+    if ((instruction & 0xff00) != 0x4800) return 0; /* ldr r0, =suffix */
+
+    uint8_t *storage = ib32_memstr(bytes, image->len, RELIANCE_CERT_STR);
+    if (!storage) return 0;
+    uint8_t *end = memchr(storage, 0, bytes + image->len - storage);
+    if (!end || strlen(boot_args) > (size_t)(end - storage)) return 0;
+
+    memcpy(storage, boot_args, strlen(boot_args) + 1);
+    address = (uint32_t)IB32_ADDRESS(image, storage);
+    memcpy(literal, &address, 4);
+    instruction = 0xbf00; /* Keep the empty prefix even when boot-args is set in NVRAM. */
+    memcpy(load - 0xa, &instruction, 2);
+    printf("%s: Replaced the short restore suffix and disabled the NVRAM prefix\n", __FUNCTION__);
+    return 1;
+}
+
 int ib32_patch_boot_args(struct iboot_img* iboot_in, const char* boot_args) {
 	printf("%s: Entering...\n", __FUNCTION__);
 
 	void* default_boot_args_str_loc = ib32_memstr(iboot_in->buf, iboot_in->len, DEFAULT_BOOTARGS_STR);
-	if(!default_boot_args_str_loc) {
-		printf("%s: Unable to find default boot-args string!\n", __FUNCTION__);
-		return 0;
+	if (!default_boot_args_str_loc) {
+		if (!ib32_memstr(iboot_in->buf, iboot_in->len, " rd=md0")) {
+			printf("%s: Unable to find default boot-args string!\n", __FUNCTION__);
+			return 0;
+		}
+		if (!ib32_patch_short_restore_boot_args(iboot_in, boot_args)) {
+			printf("%s: Short restore boot-args pattern failed validation\n", __FUNCTION__);
+			return 0;
+		}
+		return 1;
 	}
 	printf("%s: Default boot-args string is at %p\n", __FUNCTION__, (void*) IB32_FILE_OFFSET(iboot_in, default_boot_args_str_loc));
 

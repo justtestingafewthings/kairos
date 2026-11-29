@@ -7,7 +7,8 @@ Supports ARM32 and ARM64 iBoot images.
 Patches include:
 
 * RSA signature check removal (`-r` / `--rsa`)
-* boot arguments (`-b`, or `-a` for the ARM32 bootloader environment)
+* boot arguments (`-b` to embed them in the image)
+* NVRAM boot arguments (`-a`, ARM32 iBoot): boot the kernel with the `boot-args` NVRAM variable instead of the built-in default
 * kernel debug (`-d` / `--debug`)
 * command handler modification (`-c`)
 * kernel address randomization removal (`--disable-kaslr`, iOS 6+)

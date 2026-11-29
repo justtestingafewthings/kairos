@@ -196,13 +196,21 @@ uint32_t ib32_get_iboot_base_address(void* iboot_buf) {
     return 0;
 }
 
-int ib32_get_os_version(struct iboot_img* iboot_in) {
-    for(int i = 0; i < sizeof(iboot_intervals)/sizeof(struct iboot_interval); i++) {
-        if(iboot_in->VERS >= iboot_intervals[i].low && iboot_in->VERS <= iboot_intervals[i].high) {
-            return iboot_intervals[i].os;
-        }
+/* Unknown versions pivot to the nearest interval, the older on a tie. */
+const struct iboot_interval* ib32_nearest_iboot_interval(uint32_t vers, bool* exact) {
+    const struct iboot_interval* best = NULL;
+    uint32_t gap = UINT32_MAX;
+    for(size_t i = 0; i < sizeof(iboot_intervals)/sizeof(struct iboot_interval); i++) {
+        uint32_t low = (uint32_t)iboot_intervals[i].low, high = (uint32_t)iboot_intervals[i].high;
+        uint32_t d = vers < low ? low - vers : vers > high ? vers - high : 0;
+        if(d < gap) { gap = d; best = &iboot_intervals[i]; }
     }
-    return 0;
+    if(exact) *exact = gap == 0;
+    return best;
+}
+
+int ib32_get_os_version(struct iboot_img* iboot_in) {
+    return iboot_in->VERS ? ib32_nearest_iboot_interval(iboot_in->VERS, NULL)->os : 0;
 }
 
 uint16_t ib32_get_MOVW_val(struct arm32_thumb_MOVW* movw) {

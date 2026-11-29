@@ -68,6 +68,9 @@ static const struct iboot_interval iboot_intervals[] = {
 	{3393, 3406, 10},
 };
 
+/* iPhone OS 2.0 betas 2-3 still load IMG2 images and patch like iPhone OS 1. */
+static inline int ib32_img2_beta(uint32_t vers) { return vers >= 294 && vers <= 304; }
+
 uint32_t ib32_get_iboot_base_address(void* iboot_buf);
 
 #endif

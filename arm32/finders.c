@@ -34,10 +34,23 @@ void* ib32_find_bl_verify_shsh(struct iboot_img* iboot_in) {
     return ib32_find_bl_verify_shsh_generic(iboot_in);
 }
 
+/* The nearest LDR can be literal-pool data, so prefer one followed by a BL. */
+static void* ib32_tag_load(struct iboot_img* iboot_in, uint32_t tag) {
+    const unsigned char* buf = iboot_in->buf;
+    const unsigned char* xref = memmem(buf, iboot_in->len, &tag, sizeof(tag));
+    for(const unsigned char* p = xref ? xref - 2 : NULL; p && p >= buf && xref - p <= 0x420; p -= 2) {
+        uint16_t h = p[0] | p[1] << 8;
+        if((h & 0xf800) == 0x4800 && (((uintptr_t)p + 4) & ~(uintptr_t)3) + (h & 0xff) * 4 == (uintptr_t)xref &&
+           ib32_bl_search_down(p, 0x100))
+            return (void*)p;
+    }
+    return ib32_find_next_LDR_insn_with_value(iboot_in, tag);
+}
+
 void* ib32_find_ldr_ecid(struct iboot_img* iboot_in) {
     printf("%s: Entering...\n", __FUNCTION__);
 
-    void* ldr_insn = ib32_find_next_LDR_insn_with_value(iboot_in, 'ECID');
+    void* ldr_insn = ib32_tag_load(iboot_in, 'ECID');
     if(!ldr_insn) {
         printf("%s: Unable to find LDR ECID!\n", __FUNCTION__);
         return 0;
@@ -61,7 +74,7 @@ void* ib32_find_ldr_ecid(struct iboot_img* iboot_in) {
 void* ib32_find_ldr_bord(struct iboot_img* iboot_in) {
     printf("%s: Entering...\n", __FUNCTION__);
 
-    void* ldr_insn = ib32_find_next_LDR_insn_with_value(iboot_in, 'BORD');
+    void* ldr_insn = ib32_tag_load(iboot_in, 'BORD');
     if(!ldr_insn) {
         printf("%s: Unable to find LDR insn!\n", __FUNCTION__);
         return 0;
@@ -85,7 +98,7 @@ void* ib32_find_ldr_bord(struct iboot_img* iboot_in) {
 void* ib32_find_ldr_prod(struct iboot_img* iboot_in) {
     printf("%s: Entering...\n", __FUNCTION__);
 
-    void* ldr_insn = ib32_find_next_LDR_insn_with_value(iboot_in, 'PROD');
+    void* ldr_insn = ib32_tag_load(iboot_in, 'PROD');
     if(!ldr_insn) {
         printf("%s: Unable to find LDR insn!\n", __FUNCTION__);
         return 0;
@@ -109,7 +122,7 @@ void* ib32_find_ldr_prod(struct iboot_img* iboot_in) {
 void* ib32_find_ldr_sepo(struct iboot_img* iboot_in) {
     printf("%s: Entering...\n", __FUNCTION__);
 
-    void* ldr_insn = ib32_find_next_LDR_insn_with_value(iboot_in, 'SEPO');
+    void* ldr_insn = ib32_tag_load(iboot_in, 'SEPO');
     if(!ldr_insn) {
         printf("%s: Unable to find LDR insn!\n", __FUNCTION__);
         return 0;
@@ -374,80 +387,6 @@ void* ib32_find_verify_shsh_top(void* ptr) {
     }
     top++; // Thumb
     return top;
-}
-
-uint32_t ib32_find_GETENV_Addr(struct iboot_img* iboot_in) {
-    printf("%s: Finding network-type ldr\n", __FUNCTION__);
-    void* network_type_ldr =  ib32_find_next_LDR_insn_with_str(iboot_in, "network-type");
-    if(!network_type_ldr) {
-        printf("%s: Failed to find network-type ldr\n", __FUNCTION__);
-        return 0;
-    }
-    printf("%s: Found network-type ldr at %p\n", __FUNCTION__, (void*) IB32_ADDRESS(iboot_in, network_type_ldr));
-    printf("%s: Finding getenv bl\n", __FUNCTION__);
-    void* network_type_bl = ib32_bl_search_down(network_type_ldr, 0x10);
-    if(!network_type_bl) {
-        printf("%s: Failed to find getenv bl\n", __FUNCTION__);
-        return 0;
-    }
-    printf("%s: Found getenv bl at %p\n", __FUNCTION__, (void*) IB32_ADDRESS(iboot_in, network_type_bl));
-    printf("%s: Finding getenv address\n", __FUNCTION__);
-    uint32_t GetENV_Addr = ib32_Resolve_BL_Long((uint32_t)IB32_ADDRESS(iboot_in, network_type_bl), network_type_bl);
-    printf("%s: Found getenv address at: 0x%x\n", __FUNCTION__, GetENV_Addr);
-    return GetENV_Addr;
-}
-
-void* ib32_find_Boot_Args_String_Location(struct iboot_img* iboot_in) {
-    printf("%s: Finding boot-args string location\n", __FUNCTION__);
-    void* boot_args_str_loc = ib32_memstr(iboot_in->buf, iboot_in->len, "boot-args");
-    if(!boot_args_str_loc) {
-        printf("%s: Failed to find boot-args string location", __FUNCTION__);
-        return 0;
-    }
-    return boot_args_str_loc;
-}
-
-void* ib32_find_Boot_Args_MOV(void* Search_Begin) {
-    char* Potential_Mov = ib32_find_next_MOV_insn(Search_Begin, 0x10);
-    if(!Potential_Mov) {
-        printf("%s: Failed to find Last MOV\n", __FUNCTION__);
-        return 0;
-    }
-    if(ib32_is_MOV_insn(Potential_Mov + 0x2)) {
-        return (Potential_Mov + 0x2);
-    }
-    return Potential_Mov;
-}
-void* ib32_find_ldr_xref(struct iboot_img* iboot_in) {
-    void* default_boot_args_str_loc = ib32_memstr(iboot_in->buf, iboot_in->len, DEFAULT_BOOTARGS_STR);
-    if(!default_boot_args_str_loc) {
-        printf("%s: Unable to find default boot-args string!\n", __FUNCTION__);
-        return 0;
-    }
-    printf("%s: Default boot-args string is at %p\n", __FUNCTION__, (void*) IB32_ADDRESS(iboot_in, default_boot_args_str_loc));
-
-    void* default_boot_args_xref = ib32_iboot_memmem(iboot_in, default_boot_args_str_loc);
-    if(!default_boot_args_xref) {
-        printf("%s: Unable to find default boot-args string xref!\n", __FUNCTION__);
-        return 0;
-    }
-    printf("%s: boot-args xref is at %p\n", __FUNCTION__, (void*) IB32_ADDRESS(iboot_in, default_boot_args_xref));
-    return default_boot_args_xref;
-}
-void* ib32_find_null_str(void* _mov_insn, int reg) {
-    void* _Candidate = ib32_ldr_search_up(_mov_insn, 0x50);
-    if(!_Candidate) {
-        printf("%s: Failed to find ldr r%d, = null_str\n", __FUNCTION__, reg);
-        return NULL;
-    }
-    struct arm32_thumb_LDR* Candidate = (struct arm32_thumb_LDR*) _Candidate;
-    if(Candidate->rd == reg){
-    return _Candidate;
-    }
-    else {
-        printf("%s: Failed to find ldr r%d, = null_str\n", __FUNCTION__, reg);
-        return NULL;
-    }
 }
 
 void* ib32_find_boot_partition_ldr(struct iboot_img* iboot_in) {

@@ -280,12 +280,12 @@ int arm64_disable_kaslr(struct iboot64_img *image) {
         if(!kind) kind=k64_shifted_minimum(image,p,&reg);
         if(!kind) continue;
         if(selected!=K64_NONE && selected!=p) {
-            fputs("[!] Ambiguous ARM64 kernel-slide selection; no changes made\n",stderr);return -1;
+            fputs("[!] Ambiguous ARM64 kernel-slide selection, no changes made\n",stderr);return -1;
         }
         selected=p;selected_reg=reg;family=kind;
     }
     if(selected==K64_NONE) {
-        fputs("[!] Could not validate ARM64 kernel-slide selection; no changes made\n",stderr);return -1;
+        fputs("[!] Could not validate ARM64 kernel-slide selection, no changes made\n",stderr);return -1;
     }
     uint32_t before=k64_word(image,selected),replacement=(family==3?0xd2a02000u:0xd2800000u)|selected_reg;
     /* MOV Xn,#0 also clears the corresponding Wn result of old loaders. */

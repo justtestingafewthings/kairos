@@ -100,13 +100,13 @@ static int du_a64_patch(uint8_t *b,size_t n) {
         size_t target=du_a64_call(b,n,p);
         if(target==SIZE_MAX || !du_a64_setter(b,n,target) || !du_a64_argument(b,n,p)) continue;
         if(selected!=SIZE_MAX && selected!=p-4) {
-            fputs("[!] Ambiguous early ARM64 UART initialization; no changes made\n",stderr);
+            fputs("[!] Ambiguous early ARM64 UART initialization, no changes made\n",stderr);
             return -1;
         }
         selected=p-4;setter=target;
     }
     if(selected==SIZE_MAX) {
-        fputs("[!] Could not validate early ARM64 UART initialization; no changes made\n",stderr);
+        fputs("[!] Could not validate early ARM64 UART initialization, no changes made\n",stderr);
         return -1;
     }
     uint32_t old=du_word(b,selected),op=0x52800060;
@@ -131,13 +131,13 @@ int dfu_uart_patch(void *buffer, size_t length) {
         size_t target = du_call(b,length,p);
         if (target == SIZE_MAX || !du_setter(b,length,target,base) || !du_argument(b,length,p)) continue;
         if (selected != SIZE_MAX && selected != p - 2) {
-            fputs("[!] Ambiguous early UART initialization; no changes made\n",stderr);
+            fputs("[!] Ambiguous early UART initialization, no changes made\n",stderr);
             return -1;
         }
         selected = p - 2; setter = target;
     }
     if (selected == SIZE_MAX) {
-        fputs("[!] Could not validate early UART initialization; no changes made\n",stderr);
+        fputs("[!] Could not validate early UART initialization, no changes made\n",stderr);
         return -1;
     }
     unsigned old = du_half(b,selected);

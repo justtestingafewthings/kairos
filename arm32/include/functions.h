@@ -50,6 +50,7 @@ uint32_t ib32_get_iboot_base_address(void* iboot_buf);
 uint16_t ib32_get_MOVT_W_val(struct arm32_thumb_MOVT_W* movt_w);
 uint16_t ib32_get_MOVW_val(struct arm32_thumb_MOVW* movw);
 int ib32_get_os_version(struct iboot_img* iboot_in);
+const struct iboot_interval* ib32_nearest_iboot_interval(uint32_t vers, bool* exact);
 bool ib32_has_kernel_load(struct iboot_img* iboot_in);
 bool ib32_has_recovery_console(struct iboot_img* iboot_in);
 bool ib32_is_BW_insn(void* offset);

@@ -308,73 +308,6 @@ int ib32_patch_boot_args(struct iboot_img* iboot_in, const char* boot_args) {
 	return 1;
 }
 
-int ib32_patch_env_boot_args(struct iboot_img* iboot_in) {
-    printf("%s: Finding rd=md0 LDR\n", __FUNCTION__);
-    char* bootargs_ldr =  ib32_find_next_LDR_insn_with_str(iboot_in, DEFAULT_BOOTARGS_STR);
-    if(!bootargs_ldr) {
-        printf("%s: Failed to find rd=md0 LDR\n", __FUNCTION__);
-        return 0;
-    }
-    printf("%s: Found rd=md0 LDR at %p\n", __FUNCTION__, (void*) IB32_ADDRESS(iboot_in, bootargs_ldr));
-    struct arm32_thumb_LDR* ldr_rd_boot_args = (struct arm32_thumb_LDR*) bootargs_ldr;
-    char* _cmp_insn = ib32_find_next_CMP_insn_with_value(ldr_rd_boot_args, 0x100, 0);
-    if(!_cmp_insn) {
-        printf("%s: Error locating next CMP instruction!\n", __FUNCTION__);
-        return 0;
-    }
-    struct arm32_thumb* cmp_insn = (struct arm32_thumb*) _cmp_insn;
-    printf("%s: Found CMP R%d, #%d at %p\n", __FUNCTION__, cmp_insn->rd, cmp_insn->offset, (void*) IB32_ADDRESS(iboot_in, _cmp_insn));
-
-    char* _mov_insn = ib32_find_Boot_Args_MOV(_cmp_insn);
-    if(!_mov_insn) {
-        printf("%s: Error finding MOV instruction!\n", __FUNCTION__);
-        return 0;
-    }
-    struct arm32_thumb_hi_reg_op* mov_insn = (struct arm32_thumb_hi_reg_op*) _mov_insn;
-    printf("%s: Found mov r%d, r%d at: %p\n", __FUNCTION__, mov_insn->rd, mov_insn->rs, (void*) IB32_ADDRESS(iboot_in, _mov_insn));
-    void* boot_args_str_loc = ib32_find_Boot_Args_String_Location(iboot_in);
-    if(!boot_args_str_loc) {
-        printf("%s: Error finding boot-args string location!\n", __FUNCTION__);
-        return 0;
-    }
-    void* default_ldr_xref = ib32_find_ldr_xref(iboot_in);
-    if(!default_ldr_xref) {
-        printf("%s: Error finding rd=md0 xref!\n", __FUNCTION__);
-        return 0;
-    }
-    uint32_t getenv_addr = ib32_find_GETENV_Addr(iboot_in);
-    if(!getenv_addr) {
-        printf("%s: Error finding getenv function!\n", __FUNCTION__);
-        return 0;
-    }
-    printf("%s: Pointing rd=md0 ldr to boot-args string location\n", __FUNCTION__);
-    *(uint32_t*)default_ldr_xref = (uintptr_t) IB32_ADDRESS(iboot_in, boot_args_str_loc);
-    int null_str_reg = (ldr_rd_boot_args->rd == mov_insn->rs) ? mov_insn->rd : mov_insn->rs;
-    char* null_ins = ib32_find_null_str(_mov_insn, null_str_reg);
-    if(!null_ins) {
-        printf("%s: Failed to find ldr r%d, = null_str\n", __FUNCTION__, null_str_reg);
-        return 0;
-    }
-    char* Current_ins = (_cmp_insn < null_ins) ? _cmp_insn : null_ins;
-    printf("%s: Building mov r0, r%d at %p\n", __FUNCTION__, ldr_rd_boot_args->rd, (void*) IB32_ADDRESS(iboot_in, Current_ins));
-    ib32_Build_MOV((void*)Current_ins, 0x0, ldr_rd_boot_args->rd);
-    Current_ins += 0x2;
-    printf("%s: Building bl 0x%x at %p\n", __FUNCTION__, getenv_addr, (void*) IB32_ADDRESS(iboot_in, Current_ins));
-    ib32_Build_BL_Long((void*)Current_ins, getenv_addr, IB32_ADDRESS(iboot_in, Current_ins));
-    Current_ins += 0x4;
-    printf("%s: Building mov r%d, r0 at %p\n", __FUNCTION__, mov_insn->rd, (void*) IB32_ADDRESS(iboot_in, Current_ins));
-    ib32_Build_MOV((void*)Current_ins, mov_insn->rd, 0x0);
-    Current_ins += 0x2;
-    printf("%s: Nopping extra instructions\n", __FUNCTION__);
-    while(Current_ins <= _mov_insn ) {
-        Current_ins[0] = 0x00;
-        Current_ins[1] = 0xBF; //NOP
-        Current_ins += 0x2;
-    }
-	printf("%s: Leaving\n", __FUNCTION__);
-    return 1;
-}
-
 int ib32_disable_kaslr(struct iboot_img* iboot_in) {
 	printf("%s: Entering...\n", __FUNCTION__);
 	printf("%s: Finding __TEXT LDR\n", __FUNCTION__);
@@ -825,7 +758,7 @@ int ib32_patch_rsa_check(struct iboot_img* iboot_in) {
     printf("%s: Entering...\n", __FUNCTION__);
 
     int os_vers = ib32_get_os_version(iboot_in);
-    if (os_vers == 2) return ib32_patch_ios2_rsa(iboot_in);
+    if (os_vers == 2 && !ib32_img2_beta(iboot_in->VERS)) return ib32_patch_ios2_rsa(iboot_in);
     /* S5L8900 WTF (1.0-4.2.1): patch the SecureROM verifier and version marker.
      * The IMG1 certificate overflow (0x8be/0xb08 + 0x54-byte extension) is
      * applied separately in the Python pwnage 2.0 layer. Kairos handles only
@@ -955,7 +888,9 @@ int ib32_patch_boot_mode(struct iboot_img* iboot_in, int mode) {
         return 0;
     }
 
-    if (afterBL-4 == thefunc) {
+    /* 3.0 beta 2 inlines "movs r0,#1; bl <mode>" right before the next call. */
+    const unsigned char *before = (const unsigned char*)thefunc-2;
+    if (afterBL-4 == thefunc && (before[0]|before[1]<<8) != 0x2001) {
         printf("%s: afterbl is too close!\n", __FUNCTION__);
         return 0;
     }
@@ -1278,7 +1213,13 @@ static int ios1_memcmp(const struct iboot_img *i,size_t p) {
     static const unsigned char code[]={0x70,0xb5,0x04,0x1c,0x16,0x1c,0x00,0x20,0x00,0x25,0x08,0xe0,
         0x22,0x78,0x0b,0x78,0x01,0x35,0xd0,0x1a,0xc0,0xb2,0x00,0x28,0x03,0xd1,
         0x01,0x34,0x01,0x31,0xae,0x42,0xf4,0xd1,0x40,0xb2,0x70,0xbd};
-    return p<=i->len && sizeof(code)<=i->len-p && !memcmp((char*)i->buf+p,code,sizeof(code));
+    /* The IMG2 2.0 betas switched to a constant-time comparator. */
+    static const unsigned char code294[]={0x70,0xb5,0x16,0x1c,0x00,0x25,0x00,0x24,0x06,0xe0,
+        0x02,0x78,0x0b,0x78,0x01,0x30,0x01,0x31,0x53,0x40,0x1d,0x43,0x01,0x34,
+        0xb4,0x42,0xf6,0xd1,0x68,0x42,0xc0,0x0f,0x70,0xbd};
+    if(p>i->len) return 0;
+    return (sizeof(code)<=i->len-p && !memcmp((char*)i->buf+p,code,sizeof(code))) ||
+           (ib32_img2_beta(i->VERS) && sizeof(code294)<=i->len-p && !memcmp((char*)i->buf+p,code294,sizeof(code294)));
 }
 static int ios1_checks(const struct iboot_img *i,size_t *header,size_t *data) {
     size_t a=SIZE_MAX,b=SIZE_MAX,callee=SIZE_MAX;
@@ -1432,13 +1373,17 @@ static int ios1_pwnage(struct iboot_img *i) {
     }
 
     size_t epoch = SIZE_MAX, outer = SIZE_MAX, epochs = 0, outers = 0;
-    unsigned inner_epoch = 0, outer_epoch = 0;
+    size_t inner_epoch = 0, outer_epoch = 0;
     static const char message[] = "Ignoring image with mismatching security epoch\n";
     static const unsigned char outer_code[] = {
         0x52,0x46,0x00,0x23,0x04,0x93,0xd3,0x8f,0x03,0x2b,0x01,0xd0,0x01,0x23,0x04,0x93
     };
     for (size_t at = 0x340; at + 16 <= i->len; at += 2) {
-        if (ios1_h(i,at) == 0x8963 && (ios1_h(i,at+2)&0xfffe) == 0x2b02 &&
+        /* iBoot-204 compares against CMP #2/#3, the 2.0 betas against a BL'd runtime epoch. */
+        size_t expected = SIZE_MAX;
+        if ((ios1_h(i,at+2)&0xfffe) == 0x2b02) expected = ios1_h(i,at+2)&255;
+        else if (ib32_img2_beta(i->VERS) && ios1_h(i,at+2) == 0x4298) expected = ios1_bl(i,at-4);
+        if (ios1_h(i,at) == 0x8963 && expected != SIZE_MAX &&
             ios1_h(i,at+4) == 0xd003 && ios1_bl(i,at+8) != SIZE_MAX &&
             (ios1_h(i,at+12)&0xf800) == 0xe000) {
             unsigned reg; size_t literal = ios1_literal(i,at+6,&reg);
@@ -1446,14 +1391,16 @@ static int ios1_pwnage(struct iboot_img *i) {
                 uint32_t pointer = ios1_w(i,literal);
                 if (pointer >= base && pointer-base <= i->len-sizeof(message) &&
                     !memcmp(bytes+pointer-base,message,sizeof(message))) {
-                    epoch = at+12; inner_epoch = ios1_h(i,at+2)&255; ++epochs;
+                    epoch = at+12; inner_epoch = expected; ++epochs;
                 }
             }
         }
-        if (!memcmp(bytes+at,outer_code,8) &&
-            (ios1_h(i,at+8)&0xfffe) == 0x2b02 &&
+        expected = SIZE_MAX;
+        if ((ios1_h(i,at+8)&0xfffe) == 0x2b02) expected = ios1_h(i,at+8)&255;
+        else if (ib32_img2_beta(i->VERS) && ios1_h(i,at+8) == 0x4298) expected = ios1_bl(i,at-4);
+        if (!memcmp(bytes+at,outer_code,8) && expected != SIZE_MAX &&
             !memcmp(bytes+at+10,outer_code+10,sizeof(outer_code)-10)) {
-            outer = at+10; outer_epoch = ios1_h(i,at+8)&255; ++outers;
+            outer = at+10; outer_epoch = expected; ++outers;
         }
     }
     /* Later IMG2 loaders need one epoch check per IMG2/8900 path. */
@@ -1487,10 +1434,10 @@ static int ios1_pwnage(struct iboot_img *i) {
     return 1;
 }
 
-int ib32_patch_ios1_bootargs(struct iboot_img *i,const char *args) {
-    if(strlen(args)>255) { fputs("iPhone OS 1 boot arguments must fit 255 bytes\n",stderr); return 0; }
-    size_t selected=SIZE_MAX,slot=SIZE_MAX;
+/* The getenv("boot-args") call whose result becomes the kernel command line. */
+static int ios1_bootargs_lookup(const struct iboot_img *i,size_t *selected,size_t *slot) {
     uint32_t base=ib32_get_iboot_base_address(i->buf);
+    *selected=*slot=SIZE_MAX;
     for(size_t p=0x340;p+14<=i->len;p+=2) {
         unsigned reg;size_t l=ios1_literal(i,p,&reg);
         if(l==SIZE_MAX || reg!=0) continue;
@@ -1500,15 +1447,44 @@ int ib32_patch_ios1_bootargs(struct iboot_img *i,const char *args) {
             if(ios1_bl(i,q)==SIZE_MAX || (ios1_h(i,q+4)!=0x1c03 && ios1_h(i,q+4)!=0x1e03) ||
                (ios1_h(i,q+6)&0xff00)!=0xd100) continue;
             size_t pc=(q+4)&~(size_t)3;
-            if(l<pc || l-pc>1020 || ((l-pc)&3) || selected!=SIZE_MAX) return 0;
-            selected=q;slot=l;
+            if(l<pc || l-pc>1020 || ((l-pc)&3) || *selected!=SIZE_MAX) return 0;
+            *selected=q;*slot=l;
         }
     }
-    if(selected==SIZE_MAX) { fputs("Cannot validate iPhone OS 1 boot-argument lookup\n",stderr); return 0; }
-    size_t usage=ios1_usage_storage(i);
-    if(usage==SIZE_MAX) { fputs("Cannot validate initialized boot-argument storage\n",stderr); return 0; }
+    return *selected!=SIZE_MAX;
+}
+int ib32_patch_ios1_env_boot_args(struct iboot_img *i) {
+    size_t selected,slot;
+    if(!ios1_bootargs_lookup(i,&selected,&slot)) {
+        fputs("Cannot validate iPhone OS 1 boot-argument lookup\n",stderr); return 0;
+    }
+    printf("[+] Loader already reads boot-args from NVRAM at 0x%zx, nothing to patch\n",selected);
+    return 1;
+}
+int ib32_patch_ios1_bootargs(struct iboot_img *i,const char *args) {
+    if(strlen(args)>255) { fputs("iPhone OS 1 boot arguments must fit 255 bytes\n",stderr); return 0; }
+    size_t selected,slot;
+    uint32_t base=ib32_get_iboot_base_address(i->buf);
+    if(!ios1_bootargs_lookup(i,&selected,&slot)) { fputs("Cannot validate iPhone OS 1 boot-argument lookup\n",stderr); return 0; }
+    size_t usage=ios1_usage_storage(i),dest=SIZE_MAX;
     /* Reserve 156 bytes for the ROM table, then up to 255 for arguments. */
-    size_t dest=usage+156;
+    if(usage!=SIZE_MAX) dest=usage+156;
+    else {
+        /* IMG3 2.0 betas lack that help text, so reuse the certificate policy text. */
+        const char *bytes=(const char*)i->buf,*hit=memmem(bytes,i->len,RELIANCE_CERT_STR,strlen(RELIANCE_CERT_STR));
+        size_t limit=ios1_initialized_limit(i);
+        if(hit && !memmem(hit+1,i->len-(size_t)(hit+1-bytes),RELIANCE_CERT_STR,strlen(RELIANCE_CERT_STR))) {
+            size_t start=(size_t)(hit-bytes);
+            const char *nul=memchr(bytes+start,0,i->len-start);
+            size_t end=nul ? (size_t)(nul-bytes) : 0;
+            if(nul && end<limit && end-start<strlen(args)) {
+                fprintf(stderr,"Boot arguments exceed the %zu bytes of available storage\n",end-start);
+                return 0;
+            }
+            if(nul && end<limit) dest=start;
+        }
+    }
+    if(dest==SIZE_MAX) { fputs("Cannot validate initialized boot-argument storage\n",stderr); return 0; }
     memcpy((char*)i->buf+dest,args,strlen(args)+1);
     uint32_t pointer=base+(uint32_t)dest;memcpy((char*)i->buf+slot,&pointer,4);
     uint16_t code=0x4800|(uint16_t)((slot-((selected+4)&~(size_t)3))/4),nop=0x46c0;
@@ -1530,4 +1506,199 @@ int ib32_patch_ios1_debug(struct iboot_img *i) {
     if(selected==SIZE_MAX) { fputs("Cannot validate iPhone OS 1 debug-property lookup\n",stderr); return 0; }
     const unsigned char op[]={1,0x20,0xc0,0x46};memcpy((char*)i->buf+selected,op,4);
     printf("[+] Enabled iPhone OS 1 kernel debugging at 0x%zx\n",selected);return 1;
+}
+
+static size_t env_literal(const struct iboot_img *i, size_t p, unsigned *reg, size_t *width) {
+    uint16_t h = ios1_h(i,p);
+    size_t slot = SIZE_MAX;
+    if ((h&0xf800) == 0x4800) {
+        slot = ((p+4)&~(size_t)3)+(h&255)*4; *reg = (h>>8)&7; *width = 2;
+    } else if (h == 0xf8df && p+4 <= i->len) {
+        uint16_t t = ios1_h(i,p+2);
+        slot = ((p+4)&~(size_t)3)+(t&0xfff); *reg = t>>12; *width = 4;
+    }
+    return slot != SIZE_MAX && slot+4 <= i->len ? slot : SIZE_MAX;
+}
+static void env_put16(struct iboot_img *i, size_t p, uint16_t v) {
+    unsigned char *b = i->buf; b[p] = v&0xff; b[p+1] = v>>8;
+}
+static int env_put_bl(struct iboot_img *i, size_t from, size_t to) {
+    int64_t delta = (int64_t)to-(int64_t)(from+4);
+    if (delta < -0x400000 || delta >= 0x400000) return 0;
+    env_put16(i,from,0xf000|((delta>>12)&0x7ff));
+    env_put16(i,from+2,0xf800|((delta>>1)&0x7ff));
+    return 1;
+}
+
+/* iOS 3.2+: only the IT block is replaced, so the flags must die with it. */
+static int env_it_site(const struct iboot_img *i, size_t load, size_t width, unsigned target,
+                       size_t *start, size_t *end, unsigned *dest) {
+    for (size_t q = load+width; q+2 <= i->len && q < load+0x60; q += 2) {
+        uint16_t h = ios1_h(i,q);
+        if ((h&0xff00) != 0xbf00 || !(h&0xf)) continue;
+        unsigned mask = h&0xf, n = 4, rd = 16;
+        while (!(mask&1)) { mask >>= 1; --n; }
+        int uses = 0, compare = 0;
+        for (unsigned k = 0; k < n && q+4+2*k <= i->len; k++) {
+            uint16_t m = ios1_h(i,q+2+2*k);
+            unsigned d = (m&7)|((m>>4)&8), s = (m>>3)&15;
+            if ((m&0xff00) != 0x4600 || (rd != 16 && d != rd)) { rd = 17; break; }
+            rd = d; uses |= s == target || d == target;
+        }
+        if (rd > 12 || !uses || q+4+2*n > i->len) continue;
+        for (size_t p = q >= 0x350 ? q-16 : 0x340; p < q; p += 2)
+            compare |= (ios1_h(i,p)&0xf8ff) == 0x2800;
+        uint16_t next = ios1_h(i,q+2+2*n);
+        if (!compare || ((next&0xff00) == 0xbf00 && (next&0xf)) ||
+            ((next&0xf000) == 0xd000 && (next&0x0e00) != 0x0e00)) return 0;
+        *start = q; *end = q+2+2*n; *dest = rd;
+        return 1;
+    }
+    return 0;
+}
+
+static size_t env_branch_target(const struct iboot_img *i, size_t p) {
+    uint16_t h = ios1_h(i,p);
+    if ((h&0xf500) == 0xb100) return p+4+((((h>>9)&1)<<6)|(((h>>3)&31)<<1));  /* cbz/cbnz */
+    if ((h&0xf000) == 0xd000 && (h&0x0e00) != 0x0e00) return (size_t)((int64_t)p+4+2*(int64_t)(int8_t)(h&0xff));
+    return SIZE_MAX;
+}
+
+/* iOS 10.3 skips the IT block when not restoring. Returns 0 if that arm cannot be redirected. */
+static int env_redirect_arm(struct iboot_img *i, size_t start, size_t end, unsigned dest) {
+    uint16_t b = ios1_h(i,end), l = ios1_h(i,end+2);
+    if (b != 0xe000 || (l&0xf800) != 0x4800 || ((l>>8)&7) != dest) return 1;
+    size_t from = SIZE_MAX, count = 0;
+    for (size_t p = start > 0x380 ? start-0x40 : 0x340; p < start; p += 2)
+        if (env_branch_target(i,p) == end+2) { from = p; ++count; }
+    if (count != 1) return 0;
+    uint16_t h = ios1_h(i,from);
+    size_t delta = start-(from+4);
+    if ((h&0xf500) == 0xb100) {
+        if (start < from+4 || delta > 126) return 0;
+        env_put16(i,from,(h&0xfd07)|(uint16_t)(((delta>>6)&1)<<9)|(uint16_t)(((delta>>1)&31)<<3));
+    } else {
+        int64_t d = (int64_t)start-(int64_t)(from+4);
+        if (d < -256 || d > 254) return 0;
+        env_put16(i,from,(h&0xff00)|(uint16_t)((d>>1)&0xff));
+    }
+    return 1;
+}
+
+/* iPhone OS 2-4: the restore arm may load other literals before the default. */
+static size_t env_branch_site(const struct iboot_img *i, size_t load, unsigned target, size_t *arm) {
+    size_t found = SIZE_MAX, count = 0;
+    for (size_t q = load > 0x440 ? load-0x100 : 0x344; q+2 <= load; q += 2) {
+        uint16_t h = ios1_h(i,q);
+        int64_t to = (int64_t)q+4+2*(int64_t)(int8_t)(h&0xff);
+        if ((h&0xff00) != 0xd100 || to <= (int64_t)q || to > (int64_t)load || load-(size_t)to > 8) continue;
+        unsigned f = (ios1_h(i,q-2)>>8)&7, reg;
+        /* "ldr rF,[rP]": the flag pointer may stay live in rP (4.2 GM keeps it in fp too). */
+        if (ios1_h(i,q-2) != (0x2800|f<<8) || (ios1_h(i,q-4)&0xffc7) != (0x6800|f)) continue;
+        int clean = 1;
+        for (size_t p = (size_t)to; p < load; p += 2) {
+            size_t w;
+            if (env_literal(i,p,&reg,&w) == SIZE_MAX || w != 2 || reg == target) clean = 0;
+        }
+        if (!clean) continue;
+        found = q; *arm = (size_t)to; ++count;
+    }
+    return count == 1 ? found : SIZE_MAX;
+}
+
+/* getenv is the callee of the unique "ldr r0,=\"network-type\"; bl" pair. */
+static size_t env_getenv(const struct iboot_img *i) {
+    static const char name[] = "network-type";
+    const unsigned char *b = i->buf;
+    uint32_t base = ib32_get_iboot_base_address(i->buf);
+    size_t found = SIZE_MAX;
+    for (const unsigned char *s = memmem(b,i->len,name,sizeof(name)); s;
+         s = memmem(s+1,i->len-(size_t)(s+1-b),name,sizeof(name))) {
+        for (size_t slot = 0; slot+4 <= i->len; slot += 4) {
+            if (ios1_w(i,slot) != base+(uint32_t)(s-b)) continue;
+            for (size_t p = 0x340; p+2 <= i->len; p += 2) {
+                unsigned reg; size_t w;
+                if (env_literal(i,p,&reg,&w) != slot || reg != 0) continue;
+                size_t callee = SIZE_MAX;
+                for (size_t q = p+w; callee == SIZE_MAX && q <= p+w+8; q += 2) callee = ios1_bl(i,q);
+                if (callee == SIZE_MAX) continue;
+                if (found != SIZE_MAX && found != callee) return SIZE_MAX;
+                found = callee;
+            }
+        }
+    }
+    return found;
+}
+
+/* The unused restore default string is overwritten with a getenv("boot-args") ?: "" helper. */
+int ib32_patch_env_boot_args(struct iboot_img *i) {
+    static const char *const defaults[] = { DEFAULT_BOOTARGS_STR, DEFAULT_BOOTARGS_STR " -restore" };
+    unsigned char *b = i->buf;
+    uint32_t base = ib32_get_iboot_base_address(i->buf);
+    const char *hit = NULL;
+    size_t size = 0, matches = 0;
+    for (size_t k = 0; k < sizeof(defaults)/sizeof(defaults[0]); k++) {
+        size_t n = strlen(defaults[k])+1;
+        const char *at = memmem(b, i->len, defaults[k], n);
+        if (!at) continue;
+        matches += 1+(memmem(at+1, i->len-(size_t)(at+1-(const char*)b), defaults[k], n) != NULL);
+        hit = at; size = n;
+    }
+    if (matches != 1) { fputs("Cannot find a unique restore boot-args default string\n",stderr); return 0; }
+    size_t str = (size_t)(hit-(const char*)b), slot = SIZE_MAX, slots = 0;
+    for (size_t p = 0; p+4 <= i->len; p += 4) if (ios1_w(i,p) == base+str) { slot = p; ++slots; }
+    size_t load = SIZE_MAX, width = 0, loads = 0;
+    unsigned target = 0;
+    for (size_t p = 0x340; slots == 1 && p+2 <= i->len; p += 2) {
+        unsigned reg; size_t w;
+        if (env_literal(i,p,&reg,&w) == slot) { load = p; width = w; target = reg; ++loads; }
+    }
+    if (slots != 1 || loads != 1) { fputs("Cannot validate the restore boot-args load\n",stderr); return 0; }
+    size_t getenv = env_getenv(i);
+    if (getenv == SIZE_MAX) { fputs("Cannot find getenv\n",stderr); return 0; }
+
+    size_t start, end, branch = SIZE_MAX, arm = SIZE_MAX;
+    unsigned dest;
+    if (!env_it_site(i,load,width,target,&start,&end,&dest)) {
+        branch = width == 2 ? env_branch_site(i,load,target,&arm) : SIZE_MAX;
+        if (branch == SIZE_MAX) { fputs("Cannot validate the restore boot-args selection\n",stderr); return 0; }
+        start = branch-4; end = branch; dest = target;
+    }
+
+    size_t name, code = str;
+    const char *existing = memmem(b, i->len, "boot-args", 10);
+    if (existing) name = (size_t)(existing-(const char*)b);
+    else { memcpy(b+str, "boot-args", 10); name = str; code = str+10; }
+    code = (code+1)&~(size_t)1;
+    size_t lit = (code+18+3)&~(size_t)3;
+    if (lit+8 > str+size) { fputs("No room for the boot-args helper\n",stderr); return 0; }
+
+    if (branch != SIZE_MAX) {
+        int64_t off = (int64_t)arm-(int64_t)(branch+4);
+        if (off < -2048 || off > 2046 || !env_put_bl(i,start,code)) {
+            fputs("Cannot reach the boot-args helper\n",stderr); return 0;
+        }
+        env_put16(i,branch,0xe000|((off>>1)&0x7ff));
+        env_put16(i,load,0x46c0);
+    } else {
+        if (!env_redirect_arm(i,start,end,dest)) {
+            fputs("Cannot redirect the non-restore boot-args path\n",stderr); return 0;
+        }
+        if (!env_put_bl(i,start,code)) { fputs("Cannot reach the boot-args helper\n",stderr); return 0; }
+        for (size_t p = start+4; p < end; p += 2) env_put16(i,p,0x46c0);
+    }
+
+    env_put16(i,code,0xb51f);                                                   /* push {r0-r4,lr} */
+    env_put16(i,code+2,0x4800|(uint16_t)((lit-((code+6)&~(size_t)3))/4));       /* ldr r0,="boot-args" */
+    if (!env_put_bl(i,code+4,getenv)) { fputs("Cannot reach getenv\n",stderr); return 0; }
+    env_put16(i,code+8,0x2800);                                                 /* cmp r0,#0 */
+    env_put16(i,code+10,0xd100);                                                /* bne 1f */
+    env_put16(i,code+12,0x4800|(uint16_t)((lit+4-((code+16)&~(size_t)3))/4));   /* ldr r0,="" */
+    env_put16(i,code+14,dest <= 4 ? 0x9000|dest : 0x4600|((dest&8)<<4)|(dest&7)); /* 1: rD = r0 */
+    env_put16(i,code+16,0xbd1f);                                                /* pop {r0-r4,pc} */
+    uint32_t words[2] = { base+(uint32_t)name, base+(uint32_t)name+9 };
+    memcpy(b+lit,words,sizeof(words));
+    printf("[+] Kernel boot-args now come from NVRAM: call at %#zx, helper at %#zx (r%u)\n",
+           start, code, dest);
+    return 1;
 }

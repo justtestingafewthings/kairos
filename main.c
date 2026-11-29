@@ -41,7 +41,9 @@ int main(int argc, char* argv[]) {
 		printf("\t--early-uart\t\t\tenable early DFU UART (iBSS/iLLB, iOS 5+)\n");
 		printf("\t--disable-kaslr\t\tdisable kernel address randomization (iOS 6+)\n");
 		printf("\t--storage-keys\t\tlegacy ARM64 UID/AES storage access\n");
-		printf("ARM32 options: --ticket -a --local-boot --remote-boot\n");
+		printf("\t-a\t\t\tuse the boot-args NVRAM variable as kernel boot-args (ARM32 iBoot)\n");
+		printf("\t\t\t\tcannot be combined with -b\n");
+		printf("ARM32 options: --ticket --local-boot --remote-boot\n");
 		printf("\t--boot-partition --boot-ramdisk --setenv\n");
 		printf("\t--logo --logo4 --433 --dualboot\n");
 		printf("\t-c [cmd] [location]\trelocate command handler\n");
@@ -299,7 +301,7 @@ write_output:
 	return ret;
 
 patch_failed:
-	WARN("Patching failed; output was not written\n");
+	WARN("Patching failed, output was not written\n");
 	free(iboot_in.buf);
 	return 1;
 }

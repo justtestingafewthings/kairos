@@ -590,21 +590,24 @@ int arm32_nvram_patch(struct iboot64_img* img) {
     size_t handlers[4] = { reader, command_handler(img, "setenv"),
                            command_handler(img, "saveenv"), command_handler(img, "printenv") };
     if(handlers[0] == SIZE_MAX || handlers[1] == SIZE_MAX || handlers[2] == SIZE_MAX) {
-        if(img->VERS < 900 && find_string(img, "com.apple.System.") == SIZE_MAX &&
+        if(find_string(img, "com.apple.System.") == SIZE_MAX &&
            find_string(img, "setenv") == SIZE_MAX && find_string(img, "saveenv") == SIZE_MAX) {
-            LOG("ARM32 loader has no NVRAM recovery commands; unlock not applicable\n");
+            LOG("ARM32 loader has no NVRAM recovery commands, unlock not applicable\n");
             return 0;
         }
         return -1;
     }
     size_t namespace_calls[8], namespace_count = 0, funcs[4], count = 0;
     size_t system = find_string(img, "com.apple.System.");
+    /* 2.0 LLBs place clearenv directly after printenv. */
+    size_t clearenv = command_handler(img, "clearenv");
     for(size_t h = 0; h < 4; h++) {
         if(h == 2 || handlers[h] == SIZE_MAX || (h == 3 && handlers[h] == reader)) continue;
         size_t start = handlers[h], end = start + 0x300;
         if(end > img->len) end = img->len;
         for(size_t j = 0; j < 4; j++)
             if(handlers[j] > start && handlers[j] < end) end = handlers[j];
+        if(clearenv != SIZE_MAX && clearenv > start && clearenv < end) end = clearenv;
         size_t before = namespace_count;
         for(size_t p = start; p + 4 <= end; p += width(rd16(img, p))) {
             unsigned reg;
@@ -695,7 +698,7 @@ int arm32_nvram_patch(struct iboot64_img* img) {
     }
     if(!namespace_count && !count) {
         if(img->VERS >= 900) return -1;
-        LOG("ARM32 console has no protected NVRAM policy; unlock not applicable\n");
+        LOG("ARM32 console has no protected NVRAM policy, unlock not applicable\n");
         return 0;
     }
     for(size_t j = 0; j < namespace_count; j++) {

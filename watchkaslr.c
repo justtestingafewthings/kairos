@@ -247,12 +247,12 @@ int watch_disable_kaslr(struct iboot64_img *i) {
         if(!wk_classic(i,p,&found) && !wk_insert(i,p,&found) && !wk_early(i,p,&found) && !wk_debug(i,p,&found))continue;
         if(selected.count && (selected.count!=found.count || selected.reg!=found.reg ||
            selected.sites[0]!=found.sites[0] || selected.sites[1]!=found.sites[1])) {
-            fputs("[!] Ambiguous Thumb kernel-slide calculation; no changes made\n",stderr);return -1;
+            fputs("[!] Ambiguous Thumb kernel-slide calculation, no changes made\n",stderr);return -1;
         }
         selected=found;
     }
     if(!selected.count) {
-        fputs("[!] Could not validate Thumb kernel-slide calculation; no changes made\n",stderr);return -1;
+        fputs("[!] Could not validate Thumb kernel-slide calculation, no changes made\n",stderr);return -1;
     }
     unsigned changed=0;
     for(unsigned n=0;n<selected.count;n++) {

@@ -99,20 +99,29 @@ int kairos_arm32_main(int argc, char **argv) {
     }
     int os = ios1 ? 1 : ib32_get_os_version(&image);
     if (!os) {
-        fputs("Unsupported ARM32 iBoot generation; expected iPhone OS 1 through iOS 10\n", stderr); goto failure;
+        fputs("Unsupported ARM32 iBoot generation, expected iPhone OS 1 through iOS 10\n", stderr); goto failure;
     }
+    bool exact = true;
+    const struct iboot_interval *known = ios1 ? NULL : ib32_nearest_iboot_interval(image.VERS, &exact);
+    if (!exact)
+        fprintf(stderr, "[!] iBoot-%u is not explicitly supported, pivoting to the nearest known "
+                "iBoot-%d..%d (iOS %d patch set)\n", image.VERS, known->low, known->high, known->os);
     if (uart && os < 5) {
         if (!memcmp(bytes + 0x200, "SecureROM for s5l8900xwtf",
                     sizeof("SecureROM for s5l8900xwtf") - 1))
             fputs("WTF does not support --early-uart\n", stderr);
         else
-            fputs("Pre-iOS 5 iBSS already logs to UART; --early-uart is unsupported\n", stderr);
+            fputs("Pre-iOS 5 iBSS already logs to UART, so --early-uart is unsupported\n", stderr);
         goto failure;
     }
     if (kaslr && os < 6) {
         fputs("Kernel address randomization requires iOS 6 or later\n", stderr); goto failure;
     }
-    if (ios1 && (env || partition || ramdisk || setenv || ticket || remote || local ||
+    if (env && !ios1 && memcmp(bytes + 0x200, "iBoot for ", 10) &&
+        memcmp(bytes + 0x200, "iBootStage2 for ", 16)) {
+        fputs("-a applies only to iBoot, which builds the kernel command line\n", stderr); goto failure;
+    }
+    if (ios1 && (partition || ramdisk || setenv || ticket || remote || local ||
                  jump || logo || logo4 || dualboot || uart)) {
         fputs("This option is not implemented for iPhone OS 1 IMG2 loaders\n", stderr); goto failure;
     }
@@ -126,9 +135,15 @@ int kairos_arm32_main(int argc, char **argv) {
     if (!kernel && (boot_args || env || debug || kaslr || local || remote)) {
         fputs("Requested ARM32 options require a kernel-loading bootloader\n", stderr); goto failure;
     }
+    bool img2 = ios1 || ib32_img2_beta(image.VERS);
+    /* Early 2.0 betas read boot-args from NVRAM and have no restore default. */
+    bool nvram_args = img2 || (os == 2 &&
+        !memmem(image.buf, image.len, DEFAULT_BOOTARGS_STR, sizeof(DEFAULT_BOOTARGS_STR) - 1));
     if (kernel) {
-        if (boot_args) APPLY(ios1 ? ib32_patch_ios1_bootargs(&image, boot_args) : ib32_patch_boot_args(&image, boot_args));
-        if (env) APPLY(ib32_patch_env_boot_args(&image));
+        if (boot_args) APPLY(nvram_args ?
+            ib32_patch_ios1_bootargs(&image, boot_args) : ib32_patch_boot_args(&image, boot_args));
+        if (env) APPLY(nvram_args ?
+            ib32_patch_ios1_env_boot_args(&image) : ib32_patch_env_boot_args(&image));
         if (debug) APPLY(ios1 ? ib32_patch_ios1_debug(&image) : ib32_patch_debug_enabled(&image));
         if (kaslr) {
             if (os >= 10) {
@@ -150,7 +165,7 @@ int kairos_arm32_main(int argc, char **argv) {
         if (!ib32_has_recovery_console(&image)) { fputs("ARM32 image has no recovery console\n", stderr); goto failure; }
         APPLY(ib32_patch_cmd_handler(&image, command, address));
     }
-    if (rsa) APPLY(ios1 ? ib32_patch_ios1_img2(&image) : ib32_patch_rsa_check(&image));
+    if (rsa) APPLY(img2 ? ib32_patch_ios1_img2(&image) : ib32_patch_rsa_check(&image));
     if (partition) APPLY(ib32_patch_boot_partition(&image, os == 9));
     if (ramdisk) APPLY(ib32_patch_boot_ramdisk(&image));
     if (nvram) {
@@ -171,7 +186,7 @@ int kairos_arm32_main(int argc, char **argv) {
     if (!failed) printf("[+] Wrote patched ARM32 image to %s\n", argv[2]);
     return failed;
 failure:
-    fputs("ARM32 patching failed; output was not written\n", stderr);
+    fputs("ARM32 patching failed, output was not written\n", stderr);
     free(image.buf);
     return 1;
 }

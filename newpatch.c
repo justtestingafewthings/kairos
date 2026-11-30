@@ -743,13 +743,13 @@ static int a64_bootargs(struct iboot64_img* image, const char* args) {
 			format[used++] = '%'; // Escape format specifiers.
 	}
 	format[used++] = 0;
-	size_t run = 0, storage = 0, reserve = used < 270 ? 270 : used;
+	size_t run = 0, storage = 0;
 	for(size_t p = 0x340; p < image->len; p++) {
 		if(!b[p]) {
 			run++;
 			continue;
 		}
-		if(!(p & 0x7ff) && run >= reserve + 32) { // 2 KiB alignment
+		if(!(p & 0x7ff) && run >= used + 32) { // 2 KiB alignment
 			/* Newer mBoot leaves less than 512 bytes before the next code
 			 * region. Accept that gap only after a terminal instruction and
 			 * before a BTI entry, never an arbitrary zero-filled data table. */
@@ -762,7 +762,7 @@ static int a64_bootargs(struct iboot64_img* image, const char* args) {
 					a64_word(image, p) != 0xd50328bf) // BTI C
 					goto next_run;
 			}
-			size_t candidate = p - reserve - 16;
+			size_t candidate = p - used - 16;
 			int64_t distance = (int64_t)candidate - (int64_t)selected;
 			if(distance >= -(1LL << 20) && distance < (1LL << 20)) {
 				storage = candidate;

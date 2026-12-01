@@ -57,9 +57,9 @@ struct iboot_interval {
 } __attribute__((packed));
 
 static const struct iboot_interval iboot_intervals[] = {
-	{320, 590, 2},
-	{594, 817, 3},
-	{889, 1072, 4},
+	{320, 572, 2},
+	{573, 817, 3},
+	{872, 1072, 4},
 	{1218, 1220, 5},
 	{1537, 1537, 6},
 	{1940, 1940, 7},

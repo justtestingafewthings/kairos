@@ -16,6 +16,7 @@ Patches include:
 * ARM32 ticket, boot mode, partition, ramdisk, environment, logo and dualboot patches
 * NVRAM unlock (`-n`)
 * nonce cache bypass and generator preservation (`-f`, ARM64 and Watch)
+* bootx without `rsepfirmware` (`--sepless-boot`, ARM64 mBoot)
 
 Why?
 ----

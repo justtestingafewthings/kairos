@@ -1683,4 +1683,61 @@ int unlock_nvram(struct iboot64_img* iboot_in) {
 	return 0;
 }
 
+static int a64_panic_site(const struct iboot64_img* image, size_t p) {
+	return p <= image->len && image->len - p >= 12 &&
+		(a64_word(image, p) & 0xfc000000) == 0x94000000 &&
+		(a64_word(image, p + 4) & 0xffe0001f) == 0x52800001 && // MOV W1,#line
+		(a64_word(image, p + 8) & 0xfc000000) == 0x94000000;
+}
+
+/* mBoot locks the SEP TZ regions before bootx and panics when no rsep image was loaded. */
+int sepless_boot_patch(struct iboot64_img* image) {
+	size_t selected = 0, selected_return = 0;
+	for(size_t p = 0x344; p + 24 <= image->len; p += 4) {
+		uint32_t cbz = a64_word(image, p), tbz = a64_word(image, p + 20);
+		if((a64_word(image, p - 4) & 0xfc000000) != 0x94000000 ||
+			(cbz & 0xff00001f) != 0x34000000 || // CBZ W0
+			(a64_word(image, p + 4) & 0x9f00001f) != 0x90000008 || // ADRP X8
+			(a64_word(image, p + 8) & 0xffc003ff) != 0x39400108 || // LDRB W8,[X8,#flag]
+			a64_word(image, p + 12) != 0x37000068 || // TBNZ W8,#0,+12
+			(a64_word(image, p + 16) & 0xfc000000) != 0x94000000 ||
+			(tbz & 0xfff8001f) != 0x36000000) // TBZ W0,#0
+			continue;
+		size_t ret = p + (size_t)(a64_signed(cbz >> 5, 19) * 4);
+		size_t panic = p + 20 + (size_t)(a64_signed(tbz >> 5, 14) * 4);
+		/* A previous run redirects the TBZ to the return path. */
+		if(ret <= p + 24 || ret - p > 0x200 || (panic != ret && !a64_panic_site(image, panic)))
+			continue;
+		int returns = 0;
+		for(size_t q = ret; q < ret + 32 && q + 4 <= image->len; q += 4) {
+			uint32_t op = a64_word(image, q);
+			if(op == 0xd65f0fff || op == 0xd65f03c0) {
+				returns = 1;
+				break;
+			}
+		}
+		if(!returns)
+			continue;
+		if(selected) {
+			WARN("Ambiguous mBoot SEP region lock check\n");
+			return -1;
+		}
+		selected = p + 20;
+		selected_return = ret;
+	}
+	if(!selected) {
+		WARN("Could not find mBoot SEP region lock check\n");
+		return -1;
+	}
+	uint32_t tbz = a64_word(image, selected), patched = (tbz & ~(0x3fffu << 5)) |
+		(((uint32_t)((selected_return - selected) / 4) & 0x3fff) << 5);
+	if(tbz == patched) {
+		LOG("mBoot SEP region lock check at 0x%zx is already patched\n", selected);
+		return 0;
+	}
+	write_opcode(image->buf, selected, patched);
+	LOG("Patched mBoot SEP region lock check at 0x%zx\n", selected);
+	return 0;
+}
+
 #include "storage_keys64.c"

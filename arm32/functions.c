@@ -129,7 +129,8 @@ void* ib32_find_next_next_bl_insn_to(struct iboot_img* iboot_in, uint32_t addr) 
 void* ib32_find_next_CMP_insn_with_value(void* start, size_t len, const uint8_t val) {
     for(size_t i = 0; i + 2 <= len; i += 2) {
         struct arm32_thumb* insn = (struct arm32_thumb*) (start + i);
-        if(insn->op == ARM32_THUMB_CMP && insn->offset == val) {
+        /* Bits 15-13 must be 001 too, or literal-pool data like 0x6c14 matches. */
+        if(!insn->zero && !insn->z && insn->one && insn->op == ARM32_THUMB_CMP && insn->offset == val) {
             return (void*) insn;
         }
     }

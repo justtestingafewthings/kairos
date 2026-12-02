@@ -149,6 +149,8 @@ static int ib32_patch_short_restore_boot_args(struct iboot_img *image, const cha
     return 1;
 }
 
+static int ib32_patch_select_boot_args(struct iboot_img *i, size_t load);
+
 int ib32_patch_boot_args(struct iboot_img* iboot_in, const char* boot_args) {
 	printf("%s: Entering...\n", __FUNCTION__);
 
@@ -215,6 +217,10 @@ int ib32_patch_boot_args(struct iboot_img* iboot_in, const char* boot_args) {
 
     if (ib32_get_os_version(iboot_in) == 2)
         return ib32_patch_ios2_bootargs_selection(iboot_in, _ldr_rd_boot_args);
+    if (ib32_get_os_version(iboot_in) >= 10) {
+        int selected = ib32_patch_select_boot_args(iboot_in, (size_t)IB32_FILE_OFFSET(iboot_in, _ldr_rd_boot_args));
+        if (selected) return selected > 0;
+    }
 
 	void* arm32_thumb_IT_insn = ldr_rd_boot_args;
     bool it_found = false;
@@ -1582,6 +1588,32 @@ static int env_redirect_arm(struct iboot_img *i, size_t start, size_t end, unsig
         if (d < -256 || d > 254) return 0;
         env_put16(i,from,(h&0xff00)|(uint16_t)((d>>1)&0xff));
     }
+    return 1;
+}
+
+/* -b on iOS 10.3: point the rd=md0 and non-restore loads at the new arguments too.
+ * Returns 0 when the layout differs, -1 when it matches but cannot be patched. */
+static int ib32_patch_select_boot_args(struct iboot_img *i, size_t load) {
+    unsigned target, dest;
+    size_t width, start, end, slot = env_literal(i,load,&target,&width);
+    if (slot == SIZE_MAX || width != 2 || !env_it_site(i,load,width,target,&start,&end,&dest)) return 0;
+    uint16_t jump = ios1_h(i,end), arm = ios1_h(i,end+2), mov = ios1_h(i,start+2);
+    unsigned source = (mov>>3)&15;
+    if (jump != 0xe000 || (arm&0xf800) != 0x4800 || ((arm>>8)&7) != dest || dest != target ||
+        start+4 != end || source > 7 || source == dest) return 0;
+    size_t other = SIZE_MAX;
+    for (size_t p = load >= 8 ? load-8 : 0; p < load; p += 2) {
+        unsigned reg; size_t w;
+        if (env_literal(i,p,&reg,&w) != SIZE_MAX && w == 2 && reg == source) other = p;
+    }
+    if (other == SIZE_MAX) return -1;
+    size_t loads[2] = { other, end+2 };
+    for (size_t k = 0; k < 2; k++) {
+        size_t pc = (loads[k]+4)&~(size_t)3;
+        if (slot < pc || slot-pc > 1020) return -1;
+        env_put16(i,loads[k],(ios1_h(i,loads[k])&0xff00)|(uint16_t)((slot-pc)/4));
+    }
+    printf("[+] Pointed the iOS 10.3 boot-args selection at the new arguments (%#zx, %#zx)\n", other, end+2);
     return 1;
 }
 

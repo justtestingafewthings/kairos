@@ -20,7 +20,7 @@ int kairos_arm32_main(int argc, char **argv) {
     bool env = false, debug = false, partition = false;
     bool ramdisk = false, setenv = false, ticket = false, remote = false, local = false;
     bool kaslr = false, jump = false, logo = false, dualboot = false, uart = false;
-    bool rsa = false, nvram = false, nand_chips = false;
+    bool rsa = false, nvram = false, nand_chips = false, ppn_pools = false;
     for (int i = 3; i < argc; ++i) {
         const char *option = argv[i];
         if (!strcmp(option, "-b") && i + 1 < argc) boot_args = argv[++i];
@@ -48,10 +48,15 @@ int kairos_arm32_main(int argc, char **argv) {
         else if (!strcmp(option, "--dualboot")) dualboot = true;
         else if (!strcmp(option, "--early-uart")) uart = true;
         else if (!strcmp(option, "--nand-chips")) nand_chips = true;
+        else if (!strcmp(option, "--ppn-pools")) ppn_pools = true;
         else { fprintf(stderr, "Unsupported ARM32 option or missing argument: %s\n", option); return 1; }
     }
     if ((env && boot_args) || (local && remote)) {
         fputs("Conflicting ARM32 patch options\n", stderr); return 1;
+    }
+    if (jump && ppn_pools) {
+        fputs("--433 and --ppn-pools both use the zero gap after the start-up code and cannot be combined\n", stderr);
+        return 1;
     }
     if (boot_args && strlen(boot_args) > 1023) {
         fputs("ARM32 boot arguments cannot exceed 1023 bytes\n", stderr); return 1;
@@ -122,7 +127,7 @@ int kairos_arm32_main(int argc, char **argv) {
         fputs("-a applies only to iBoot, which builds the kernel command line\n", stderr); goto failure;
     }
     if (ios1 && (partition || ramdisk || setenv || ticket || remote || local ||
-                 jump || logo || dualboot || uart || nand_chips)) {
+                 jump || logo || dualboot || uart || nand_chips || ppn_pools)) {
         fputs("This option is not implemented for iPhone OS 1 IMG2 loaders\n", stderr); goto failure;
     }
     if (ios1 && !image.VERS)
@@ -132,6 +137,7 @@ int kairos_arm32_main(int argc, char **argv) {
                ios1 ? "iPhone OS 1 IMG2" : "Merculous/iBoot32Patcher");
 #define APPLY(call) do { if (!(call)) { fprintf(stderr, "ARM32 patch failed: %s\n", #call); goto failure; } } while (0)
     if (nand_chips) APPLY(ib32_patch_nand_chips(&image));
+    if (ppn_pools) APPLY(ib32_patch_ppn_pools(&image));
     bool kernel = ib32_has_kernel_load(&image);
     if (!kernel && (boot_args || env || debug || kaslr || local || remote)) {
         fputs("Requested ARM32 options require a kernel-loading bootloader\n", stderr); goto failure;

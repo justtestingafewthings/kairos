@@ -49,6 +49,8 @@ int main(int argc, char* argv[]) {
 		printf("\t--logo --433 --dualboot\n");
 		printf("\t--nand-chips\t\tadd later NAND chips (iPhone 4 iOS 3.x/4.x iBoot/iBEC/iBSS,\n");
 		printf("\t\t\t\tiPad 2 (iPad2,1-2,3) iOS 4.3.x/5.0.x iBoot/iBEC)\n");
+		printf("\t--ppn-pools\t\tsingle-CE FMI and pool partitions (iPhone 4S iOS 5 iBoot/iBEC),\n");
+		printf("\t\t\t\tcannot be combined with --433\n");
 		printf("\t-c [cmd] [location]\trelocate command handler\n");
 		printf("\t-n\t\t\tunlock nvram\n");
 		printf("\t-f, --fresh-nonce\tbypass cached nonce (requires a saved boot-nonce generator)\n");

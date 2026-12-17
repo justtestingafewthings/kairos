@@ -855,7 +855,7 @@ static int is_bl(const uint8_t *p) {
     return (p[1] & 0xf8) == 0xf0 && (p[3] & 0xd0) == 0xd0;
 }
 
-/* 4.1 and older iBoot reject later NAND signatures that 4.2+ iBoot and the 4.1 kernel accept */
+/* 4.2+ iBoot only skips this check behind a boot flag that iBEC never sets */
 static void nand_patch_signature(struct iboot_img *iboot_in) {
     static const char str[] = "[FTL:WRN] Incompatible Signature!";
     uint8_t *b = iboot_in->buf;
@@ -873,11 +873,6 @@ static void nand_patch_signature(struct iboot_img *iboot_in) {
                 (b[l - 3] & 0xfb) != 0xf0 || (b[l - 4] & 0xc0) || (b[l - 1] & 0xd0) != 0x80) continue;
             uint32_t at = base + (uint32_t)(l - 12);
             uint32_t ok = bcond_target(b + l - 4, base + (uint32_t)(l - 4));
-            if ((b[l - 15] & 0xf8) == 0xf0 && (b[l - 13] & 0xd0) == 0x80 &&
-                bcond_target(b + l - 16, base + (uint32_t)(l - 16)) == ok) {
-                printf("%s: Signature check already skippable at %#x\n", __FUNCTION__, at);
-                continue;
-            }
             int32_t off = (int32_t)(ok - (at + 4));
             uint32_t sb = off < 0, i1 = (off >> 23) & 1, i2 = (off >> 22) & 1;
             uint16_t h1 = 0xf000 | sb << 10 | ((off >> 12) & 0x3ff);

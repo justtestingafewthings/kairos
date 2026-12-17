@@ -405,39 +405,67 @@ int ib32_patch_boot_ramdisk(struct iboot_img* iboot_in) {
     return 1;
 }
 
-static int ib32_patch_logo4(struct iboot_img* iboot_in) {
-    printf("%s: Entering...\n", __FUNCTION__);
-    void* logo_loc = memmem(iboot_in -> buf, iboot_in -> len, "ogol", strlen("ogol"));
-    if (!logo_loc) {
-        printf("%s: Failed to find logo string\n", __FUNCTION__);
-        return 0;
-    }
-    printf("%s: Found main string: %p\n", __FUNCTION__, (void*) IB32_FILE_OFFSET(iboot_in, logo_loc));
-
-    printf("%s: Patching logo -> log4 ...\n", __FUNCTION__);
-    *(uint8_t*)logo_loc = 0x34;
-
-    printf("%s: Leaving...\n", __FUNCTION__);
-    return 1;
+static uint16_t ib32_movw_imm(uint16_t h1, uint16_t h2) {
+    return (uint16_t)(((h1 & 0xF) << 12) | ((h1 >> 10 & 1) << 11) | ((h2 >> 12 & 7) << 8) | (h2 & 0xFF));
 }
 
-int ib32_patch_logo(struct iboot_img* iboot_in) {
-    /* iOS 4 iBoots reference the logo tag as a string, later ones as an immediate */
-    if (ib32_get_os_version(iboot_in) <= 4) {
-        return ib32_patch_logo4(iboot_in);
+static void ib32_set_movw_imm(uint8_t *insn, uint16_t imm) {
+    uint16_t h1 = (uint16_t)(insn[0] | insn[1] << 8), h2 = (uint16_t)(insn[2] | insn[3] << 8);
+    h1 = (uint16_t)((h1 & 0xFBF0) | (imm >> 12) | ((imm >> 11 & 1) << 10));
+    h2 = (uint16_t)((h2 & 0x8F00) | ((imm >> 8 & 7) << 12) | (imm & 0xFF));
+    insn[0] = (uint8_t)h1; insn[1] = (uint8_t)(h1 >> 8);
+    insn[2] = (uint8_t)h2; insn[3] = (uint8_t)(h2 >> 8);
+}
+
+static uint8_t *ib32_movt_pair(uint8_t *buf, size_t len, size_t i, uint32_t tag) {
+    uint16_t h1 = (uint16_t)(buf[i] | buf[i + 1] << 8), h2 = (uint16_t)(buf[i + 2] | buf[i + 3] << 8);
+    if ((h1 & 0xFBF0) != 0xF240 || (h2 & 0x8000) || ib32_movw_imm(h1, h2) != (tag & 0xFFFF)) return NULL;
+    unsigned rd = h2 >> 8 & 0xF;
+    for (size_t j = i + 4; j + 4 <= len && j <= i + 16; j += 2) {
+        uint16_t g1 = (uint16_t)(buf[j] | buf[j + 1] << 8), g2 = (uint16_t)(buf[j + 2] | buf[j + 3] << 8);
+        if ((g1 & 0xFBF0) == 0xF2C0 && !(g2 & 0x8000) && (g2 >> 8 & 0xF) == rd)
+            return ib32_movw_imm(g1, g2) == tag >> 16 ? buf + j : NULL;
     }
-    printf("%s: Entering...\n", __FUNCTION__);
-    uint8_t logo[] = {0x46, 0xF2, 0x6F, 0x70};
-    uint8_t *logo_loc = memmem(iboot_in->buf, iboot_in->len, &logo, sizeof(logo));
-    if (!logo_loc) {
-        printf("%s: Failed to find AppleLogo\n", __FUNCTION__);
+    return NULL;
+}
+
+static uint32_t ib32_tag(const char *tag) {
+    const unsigned char *t = (const unsigned char *)tag;
+    return (uint32_t)t[0] << 24 | (uint32_t)t[1] << 16 | (uint32_t)t[2] << 8 | t[3];
+}
+
+int ib32_patch_retag(struct iboot_img* iboot_in, const char *old_tag, const char *new_tag) {
+    uint8_t *buf = iboot_in->buf;
+    size_t len = iboot_in->len;
+    uint32_t from = ib32_tag(old_tag), to = ib32_tag(new_tag);
+    int os = ib32_get_os_version(iboot_in);
+    int count = 0;
+    printf("%s: Retagging %.4s -> %.4s\n", __FUNCTION__, old_tag, new_tag);
+    if (os >= 5 && os <= 7) {
+        for (size_t i = 0; i + 8 <= len; i += 2) {
+            uint8_t *movt = ib32_movt_pair(buf, len, i, from);
+            if (!movt) continue;
+            printf("%s: MOVW/MOVT at 0x%zx\n", __FUNCTION__, i);
+            ib32_set_movw_imm(buf + i, (uint16_t)to);
+            ib32_set_movw_imm(movt, (uint16_t)(to >> 16));
+            ++count;
+        }
+    } else if (os <= 4) {
+        uint8_t *p = buf;
+        while ((p = memmem(p, len - (size_t)(p - buf), &from, sizeof(from)))) {
+            printf("%s: Literal at 0x%zx\n", __FUNCTION__, (size_t)(p - buf));
+            memcpy(p, &to, sizeof(to));
+            p += sizeof(to);
+            ++count;
+        }
+    } else {
+        printf("%s: iOS %d is not supported\n", __FUNCTION__, os);
         return 0;
     }
-    printf("%s: Found applelogo: %p\n", __FUNCTION__, (void*) IB32_FILE_OFFSET(iboot_in, logo_loc));
-
-    printf("%s: Patching logo -> logb ...\n", __FUNCTION__);
-    *(uint32_t*)logo_loc = 0x7062f246;
-
+    if (!count) {
+        printf("%s: Failed to find %.4s\n", __FUNCTION__, old_tag);
+        return 0;
+    }
     printf("%s: Leaving...\n", __FUNCTION__);
     return 1;
 }

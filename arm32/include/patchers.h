@@ -40,7 +40,7 @@ int ib32_patch_boot_partition(struct iboot_img* iboot_in, int ver);
 int ib32_patch_boot_ramdisk(struct iboot_img* iboot_in);
 int ib32_patch_setenv_cmd(struct iboot_img* iboot_in);
 int ib32_patch_433orlower_jumpiBoot(struct iboot_img* iboot_in);
-int ib32_patch_logo(struct iboot_img* iboot_in);
+int ib32_patch_retag(struct iboot_img* iboot_in, const char *old_tag, const char *new_tag);
 int ib32_patch_dualboot_ibss(struct iboot_img* iboot_in);
 int ib32_patch_dualboot_ibec(struct iboot_img* iboot_in);
 int ib32_patch_dualboot(struct iboot_img* iboot_in);

@@ -13,7 +13,7 @@ Patches include:
 * command handler modification (`-c`)
 * kernel address randomization removal (`--disable-kaslr`, iOS 6+)
 * early iBSS/LLB UART initialization (`--early-uart`, iOS 5+)
-* ARM32 ticket, boot mode, partition, ramdisk, environment, logo and dualboot patches
+* ARM32 ticket, boot mode, partition, ramdisk, environment, image retag and dualboot patches
 * NVRAM unlock (`-n`)
 * nonce cache bypass and generator preservation (`-f`, ARM64 and Watch)
 * bootx without `rsepfirmware` (`--sepless-boot`, ARM64 mBoot)

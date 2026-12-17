@@ -1,5 +1,5 @@
 /*
- * nandchips.c - add later NAND chips to the H2FMI tables of iPhone 4 iOS 3.x/4.x and
+ * nandchips.c - add later NAND chips to the H2FMI tables of iPhone 4, iPod touch 4 iOS 3.x/4.x and
  *               iPad 2 (iPad2,1-2,3) iOS 4.3.x/5.0.x iBoot
  *
  * This file is part of kairos.
@@ -111,6 +111,68 @@ static const char *const a4_timing[] = {
     "0201452994320000000002000000000000000000140c0a140c0a1419",
 };
 
+/* iPod touch 4 donor entries from the iOS 6.1.6 iBoot. */
+static const char *const n81_chip[] = {
+    "ecd7947a000000003810800000208002100000000800000001000000",
+    "ecded57a000000007020800000208002100000000800000002000000",
+    "ecd7947200000000381080000020b4010c0000000800000001000000",
+    "ecded57200000000702080000020b4010c0000000800000002000000",
+    "add7949a00000000000800010020c001180000000800000001000000",
+    "adde959a00000000001000010020c001180000000800000002000000",
+    "98e7943200000000041080000020c001100000000100000001000000",
+    "98ee953200000000082080000020c001180000000100000002000000",
+    "2ca805cb00000000002000010020c001180000000700000002000000",
+    "2c88044b00000000001000010020c001180000000700000001000000",
+    "4568953200000000002080000020c001080000000900000002000000",
+    "454d9482000000000010000100208002080000000900000001000000",
+    "456d9582000000000020000100208002100000000900000002000000",
+    "45299432000000000010800000208002100000000900000001000000",
+};
+static const char *const n81_config[] = {
+    "0201ecd7947a000000000200000000000000000014001000",
+    "0201ecded57a000000000400000000000000000014001000",
+    "0201ecd79472000000000200000000000000000014001000",
+    "0201ecd79472000000000400000000000000000014001000",
+    "0201ecded572000000000400000000000000000014001000",
+    "0202ecded5720000000004ecded572000000000414001000",
+    "0201ecded572000000000800000000000000000014001000",
+    "0202ecded5720000000008ecded572000000000814001000",
+    "0201add7949a000000000200000000000000000014001000",
+    "0201adde959a000000000400000000000000000014001000",
+    "020198ee9532000000000400000000000000000011001500",
+    "020198e79432000000000400000000000000000011001500",
+    "020198e79432000000000200000000000000000011001500",
+    "020198ee9532000000000800000000000000000011001500",
+    "020145689532000000000400000000000000000011001500",
+    "0201454d9482000000000400000000000000000011001500",
+    "0201456d9582000000000400000000000000000011001500",
+    "020145299432000000000200000000000000000011001500",
+    "02012ca805cb000000000400000000000000000014001200",
+    "02012c88044b000000000400000000000000000014001200",
+};
+static const char *const n81_timing[] = {
+    "0201ecd7947a0000000002000000000000000000190c0a190c0a140f",
+    "0201ecded57a0000000004000000000000000000190c0a190c0a140f",
+    "0201ecd7947200000000020000000000000000001e0f0a1e0f0a190f",
+    "0201ecd7947200000000040000000000000000001e0f0a1e0f0a190f",
+    "0201ecded57200000000040000000000000000001e0f0a1e0f0a140f",
+    "0202ecded5720000000004ecded57200000000041e0f0a1e0f0a140f",
+    "0201ecded57200000000080000000000000000001e0f0a1e0f0a190f",
+    "0202ecded5720000000008ecded57200000000081e0f0a1e0f0a190f",
+    "0201add7949a0000000002000000000000000000190c0a190c0a140f",
+    "0201adde959a0000000004000000000000000000190c0a190c0a140f",
+    "020198e794320000000004000000000000000000190c0a190c0a1419",
+    "020198ee95320000000004000000000000000000190c0a190c0a1419",
+    "020198ee95320000000008000000000000000000190c0a190c0a1419",
+    "020198e794320000000002000000000000000000190c0a190c0a1419",
+    "02012ca805cb0000000004000000000000000000140a07140a07100f",
+    "02012c88044b0000000004000000000000000000140a07140a07100f",
+    "0201456895320000000004000000000000000000190c0a190c0a1419",
+    "0201454d94820000000004000000000000000000190c0a190c0a1419",
+    "0201456d95820000000004000000000000000000190c0a190c0a1419",
+    "0201452994320000000002000000000000000000140c0a140c0a1419",
+};
+
 /* iPad 2 (iPad2,1-2,3) donor entries from the iOS 5.1.1 iBoot/iBEC. */
 static const char *const a5_chip[] = {
     "ecd7947a000000003810800000208002100000000800000001000000",
@@ -184,14 +246,17 @@ static const char *const a5_timing[] = {
 #define NELEM(a) (sizeof(a) / sizeof(*(a)))
 struct nand_soc {
     uint32_t base;
-    int two_bus;    /* config/timing tables also hold 02 02 (two-bus) entries */
+    const char *board;  /* only images naming this board, or any if NULL */
+    int a5;         /* struct-based lookup, data padding quirk */
     const char *const *donor[3];
     size_t ndonor[3];
 };
 static const struct nand_soc nand_socs[] = {
-    { 0x5ff00000, 0, { a4_chip, a4_config, a4_timing }, { NELEM(a4_chip), NELEM(a4_config), NELEM(a4_timing) } },
-    { 0x84000000, 0, { a4_chip, a4_config, a4_timing }, { NELEM(a4_chip), NELEM(a4_config), NELEM(a4_timing) } },
-    { 0x9ff00000, 1, { a5_chip, a5_config, a5_timing }, { NELEM(a5_chip), NELEM(a5_config), NELEM(a5_timing) } },
+    { 0x5ff00000, "n81ap", 0, { n81_chip, n81_config, n81_timing }, { NELEM(n81_chip), NELEM(n81_config), NELEM(n81_timing) } },
+    { 0x84000000, "n81ap", 0, { n81_chip, n81_config, n81_timing }, { NELEM(n81_chip), NELEM(n81_config), NELEM(n81_timing) } },
+    { 0x5ff00000, NULL, 0, { a4_chip, a4_config, a4_timing }, { NELEM(a4_chip), NELEM(a4_config), NELEM(a4_timing) } },
+    { 0x84000000, NULL, 0, { a4_chip, a4_config, a4_timing }, { NELEM(a4_chip), NELEM(a4_config), NELEM(a4_timing) } },
+    { 0x9ff00000, NULL, 1, { a5_chip, a5_config, a5_timing }, { NELEM(a5_chip), NELEM(a5_config), NELEM(a5_timing) } },
 };
 
 struct nand_word { uint32_t value; size_t off; };
@@ -203,7 +268,7 @@ struct nand_ctx {
     uint32_t base;
     struct nand_word *sorted;   /* every aligned word, by value then offset */
     size_t nwords;
-    int two_bus;
+    int a5;
 };
 
 static uint32_t nand_rd32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
@@ -234,15 +299,15 @@ static int nand_any_word_in(const struct nand_ctx *c, uint64_t lo, uint64_t hi) 
 static int is_chip(const struct nand_ctx *c, size_t o) {
     const uint8_t *b = c->b;
     return o + CHIP_STRIDE <= c->len && nand_maker(b[o]) && !nand_rd32(b + o + 4) &&
-        !(o >= 2 && b[o - 2] == 2 && (b[o - 1] == 1 || (c->two_bus && b[o - 1] == 2)));
+        !(o >= 2 && b[o - 2] == 2 && (b[o - 1] == 1 || b[o - 1] == 2));
 }
 
-/* 02 01 <id8> <ce> entry, or with two_bus also 02 02 <id8> <ce> <id8> <ce>. */
+/* 02 01 <id8> <ce> entry, or 02 02 <id8> <ce> <id8> <ce>. */
 static int is_tagged(const struct nand_ctx *c, size_t o) {
     const uint8_t *b = c->b;
     if (!(o + 10 <= c->len && b[o] == 2 && nand_maker(b[o + 2]) && !nand_rd32(b + o + 6))) return 0;
     if (b[o + 1] == 1) return 1;
-    return c->two_bus && b[o + 1] == 2 && o + 0x14 <= c->len && nand_maker(b[o + 11]) && !nand_rd32(b + o + 15);
+    return b[o + 1] == 2 && o + 0x14 <= c->len && nand_maker(b[o + 11]) && !nand_rd32(b + o + 15);
 }
 
 /* Largest end in ends with every entry in [start, end) valid, or 0. */
@@ -319,6 +384,8 @@ static uint8_t *merged(const struct nand_ctx *c, const struct nand_table *t, con
     memcpy(out, c->b + t->start, old);
     *length = old;
     *added = 0;
+    int two_bus = 0;
+    for (size_t o = 0; keylen > 4 && o < old; o += t->stride) two_bus |= out[o + 1] == 2;
     for (size_t d = 0; d < ndonor; d++) {
         uint8_t entry[0x20];
         for (size_t i = 0; i < t->stride; i++) {
@@ -326,6 +393,8 @@ static uint8_t *merged(const struct nand_ctx *c, const struct nand_table *t, con
             sscanf(donor[d] + 2 * i, "%2x", &v);
             entry[i] = (uint8_t)v;
         }
+        /* Only iBoots that already use two-bus entries are known to parse them. */
+        if (keylen > 4 && entry[1] == 2 && !two_bus) continue;
         size_t o;
         for (o = 0; o < old && memcmp(out + o, entry, keylen); o += t->stride);
         if (o < old) continue;
@@ -550,7 +619,7 @@ static int nand_patch(struct iboot_img *iboot_in, const struct nand_soc *soc, in
     static const size_t keylens[3] = { 4, 0x14, 0x14 };
     uint8_t *b = iboot_in->buf;
     uint32_t base = soc->base;
-    struct nand_ctx c = { b, iboot_in->len, base, NULL, 0, soc->two_bus };
+    struct nand_ctx c = { b, iboot_in->len, base, NULL, 0, soc->a5 };
     struct nand_table t[3];
     struct nand_site site[3];
     uint8_t *tables[3] = { NULL, NULL, NULL };
@@ -566,7 +635,7 @@ static int nand_patch(struct iboot_img *iboot_in, const struct nand_soc *soc, in
 
     *not_found = 0;
     if (!find_tables(&c, &pool_lo, &pool_hi, t)) {
-        if (!soc->two_bus || !(by_struct = find_struct_tables(&c, t, site))) {
+        if (!soc->a5 || !(by_struct = find_struct_tables(&c, t, site))) {
             *not_found = 1;
             goto out;
         }
@@ -628,9 +697,9 @@ static int nand_patch(struct iboot_img *iboot_in, const struct nand_soc *soc, in
         size_t e = o, start = (o + 0x10 + 0xf) & ~(size_t)0xf, stop;
         while (e < c.len && !b[e]) e++;
         /* A5 data can start with a few zero bytes past the page boundary. */
-        stop = c.two_bus && e % 0x1000 < 0x10 ? e & ~(size_t)0xfff : e;
+        stop = c.a5 && e % 0x1000 < 0x10 ? e & ~(size_t)0xfff : e;
         if (stop % 0x1000 == 0 && stop > start && !nand_any_word_in(&c, (uint64_t)base + start, (uint64_t)base + stop) &&
-            !(c.two_bus && struct_accesses(&c, start, stop, NULL))) {
+            !(c.a5 && struct_accesses(&c, start, stop, NULL))) {
             regions[2 * nregions] = start;
             regions[2 * nregions++ + 1] = stop;
         }
@@ -722,6 +791,8 @@ out:
 int ib32_patch_nand_chips(struct iboot_img *iboot_in) {
     printf("%s: Entering...\n", __FUNCTION__);
     for (size_t i = 0; i < NELEM(nand_socs); i++) {
+        const char *board = nand_socs[i].board;
+        if (board && !memmem(iboot_in->buf, iboot_in->len, board, strlen(board))) continue;
         int not_found;
         int ret = nand_patch(iboot_in, &nand_socs[i], &not_found);
         if (!not_found) return ret;

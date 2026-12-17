@@ -788,8 +788,54 @@ out:
     return ret;
 }
 
+static uint32_t bcond_target(const uint8_t *p, uint32_t addr) {
+    uint16_t h1 = p[0] | p[1] << 8, h2 = p[2] | p[3] << 8;
+    uint32_t s = (h1 >> 10) & 1;
+    int32_t off = (int32_t)(s << 20 | ((h2 >> 11) & 1) << 19 | ((h2 >> 13) & 1) << 18 | (h1 & 0x3f) << 12 | (h2 & 0x7ff) << 1);
+    if (s) off -= 1 << 21;
+    return addr + 4 + off;
+}
+
+static int is_bl(const uint8_t *p) {
+    return (p[1] & 0xf8) == 0xf0 && (p[3] & 0xd0) == 0xd0;
+}
+
+/* 4.1 and older iBoot reject later NAND signatures that 4.2+ iBoot and the 4.1 kernel accept */
+static void nand_patch_signature(struct iboot_img *iboot_in) {
+    static const char str[] = "[FTL:WRN] Incompatible Signature!";
+    uint8_t *b = iboot_in->buf;
+    uint32_t base = ib32_get_iboot_base_address(iboot_in->buf);
+    uint8_t *s = memmem(b, (int)iboot_in->len, str, sizeof(str) - 1);
+    if (!s) return;
+    uint32_t va = base + (uint32_t)(s - b);
+    for (size_t pool = 0; pool + 4 <= iboot_in->len; pool += 4) {
+        uint32_t v;
+        memcpy(&v, b + pool, 4);
+        if (v != va) continue;
+        for (size_t l = pool >= 0x400 ? pool - 0x400 : 0; l < pool; l += 2) {
+            if ((b[l + 1] & 0xf8) != 0x48 || ((l + 4) & ~(size_t)3) + b[l] * 4 != pool) continue;
+            if (l < 16 || !is_bl(b + l - 12) || b[l - 7] != 0xb2 || b[l - 5] != 0x42 || (b[l - 6] & 0xc7) != 0x80 ||
+                (b[l - 3] & 0xfb) != 0xf0 || (b[l - 4] & 0xc0) || (b[l - 1] & 0xd0) != 0x80) continue;
+            uint32_t at = base + (uint32_t)(l - 12);
+            uint32_t ok = bcond_target(b + l - 4, base + (uint32_t)(l - 4));
+            if ((b[l - 15] & 0xf8) == 0xf0 && (b[l - 13] & 0xd0) == 0x80 &&
+                bcond_target(b + l - 16, base + (uint32_t)(l - 16)) == ok) {
+                printf("%s: Signature check already skippable at %#x\n", __FUNCTION__, at);
+                continue;
+            }
+            int32_t off = (int32_t)(ok - (at + 4));
+            uint32_t sb = off < 0, i1 = (off >> 23) & 1, i2 = (off >> 22) & 1;
+            uint16_t h1 = 0xf000 | sb << 10 | ((off >> 12) & 0x3ff);
+            uint16_t h2 = 0x9000 | (!(i1 ^ sb)) << 13 | (!(i2 ^ sb)) << 11 | ((off >> 1) & 0x7ff);
+            b[l - 12] = h1 & 0xff; b[l - 11] = h1 >> 8; b[l - 10] = h2 & 0xff; b[l - 9] = h2 >> 8;
+            printf("%s: Skipping signature chip check at %#x -> %#x\n", __FUNCTION__, at, ok);
+        }
+    }
+}
+
 int ib32_patch_nand_chips(struct iboot_img *iboot_in) {
     printf("%s: Entering...\n", __FUNCTION__);
+    nand_patch_signature(iboot_in);
     for (size_t i = 0; i < NELEM(nand_socs); i++) {
         const char *board = nand_socs[i].board;
         if (board && !memmem(iboot_in->buf, iboot_in->len, board, strlen(board))) continue;

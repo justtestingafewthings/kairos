@@ -1,0 +1,78 @@
+name: Compile kairos
+on:
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    strategy:
+      matrix:
+        arch:
+          - runner: ubuntu-22.04
+            name: x86_64
+          - runner: ubuntu-22.04-arm
+            name: aarch64
+
+    name: linux-${{ matrix.arch.name }}
+    runs-on: ${{ matrix.arch.runner }}
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Compile
+        run: |
+          make LDFLAGS=-static
+          mkdir bin
+          mv kairos bin/
+
+      - name: Zip kairos
+        run: zip -r kairos_linux-${{ matrix.arch.name }}.zip bin/
+
+      - name: Update latest release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view latest -R ${{ github.repository }} >/dev/null 2>&1 ||
+            gh release create latest --title "Latest" --notes "" -R ${{ github.repository }} ||
+            gh release view latest -R ${{ github.repository }} >/dev/null
+
+          gh release upload latest \
+            kairos_linux-${{ matrix.arch.name }}.zip \
+            --clobber -R ${{ github.repository }}
+
+          gh release edit latest \
+            --title "Latest" \
+            --target ${{ github.sha }} -R ${{ github.repository }}
+
+  macos:
+    name: macos
+    runs-on: macos-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Compile
+        run: |
+          make CFLAGS="-O2 -arch x86_64 -arch arm64 -mmacosx-version-min=10.13"
+          mkdir bin
+          mv kairos bin/
+
+      - name: Zip kairos
+        run: zip -r kairos_macos.zip bin/
+
+      - name: Update latest release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view latest -R ${{ github.repository }} >/dev/null 2>&1 ||
+            gh release create latest --title "Latest" --notes "" -R ${{ github.repository }} ||
+            gh release view latest -R ${{ github.repository }} >/dev/null
+
+          gh release upload latest \
+            kairos_macos.zip \
+            --clobber -R ${{ github.repository }}

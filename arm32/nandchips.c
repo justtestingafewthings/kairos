@@ -615,6 +615,50 @@ static int struct_accesses(const struct nand_ctx *c, size_t lo, size_t hi, const
 
 static void put16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
 
+static int arm_ldr_pc(const uint8_t *b, size_t o, int rt, size_t *slot) {
+    uint32_t w = nand_rd32(b + o);
+    if ((w & 0xfffff000) != (0xe59f0000 | (uint32_t)rt << 12)) return 0;
+    *slot = o + 8 + (w & 0xfff);
+    return 1;
+}
+
+/* Append the tables after BSS and move the heap past them */
+static int nand_grow_after_bss(struct iboot_img *iboot_in, uint32_t base, size_t need, size_t *at) {
+    uint8_t *b = iboot_in->buf;
+    size_t len = iboot_in->len, copy = 0, bss_lo = 0, bss_hi = 0, heap = 0;
+    int nheap = 0;
+    for (size_t o = 0x40; o + 20 <= 0x400 && o + 20 <= len; o += 4) {
+        size_t s0, s1;
+        if (arm_ldr_pc(b, o, 2, &s0) && nand_rd32(b + o + 4) == 0xe4903004 && nand_rd32(b + o + 8) == 0xe2522004)
+            copy = s0;
+        if (arm_ldr_pc(b, o, 0, &s0) && arm_ldr_pc(b, o + 4, 1, &s1) && nand_rd32(b + o + 8) == 0xe3a02000 &&
+            nand_rd32(b + o + 12) == 0xe1500001 && nand_rd32(b + o + 16) == 0xb4802004) {
+            bss_lo = s0;
+            bss_hi = s1;
+        }
+    }
+    if (!copy || !bss_lo || copy + 4 > len || bss_hi + 4 > len) return 0;
+    uint32_t size = nand_rd32(b + copy), lo = nand_rd32(b + bss_lo), hi = nand_rd32(b + bss_hi);
+    if (lo != base + size || hi <= lo || hi - base < len || (hi & 0xfff)) return 0;
+    for (size_t o = 0; o + 4 <= len; o += 4)
+        if (o != bss_hi && nand_rd32(b + o) == hi) { heap = o; nheap++; }
+    if (nheap != 1) return 0;
+
+    size_t start = hi - base, new_len = (start + need + 0xfff) & ~(size_t)0xfff;
+    uint8_t *nb = realloc(b, new_len);
+    if (!nb) return 0;
+    memset(nb + len, 0, new_len - len);
+    uint32_t v = (uint32_t)new_len;
+    memcpy(nb + copy, &v, 4);
+    v = base + (uint32_t)new_len;
+    memcpy(nb + heap, &v, 4);
+    iboot_in->buf = nb;
+    iboot_in->len = new_len;
+    *at = start;
+    printf("%s: Tables placed after BSS at %#zx, copy size %#zx, heap base %#x\n", __FUNCTION__, base + start, new_len, v);
+    return 1;
+}
+
 static int nand_patch(struct iboot_img *iboot_in, const struct nand_soc *soc, int *not_found) {
     static const size_t keylens[3] = { 4, 0x14, 0x14 };
     uint8_t *b = iboot_in->buf;
@@ -737,7 +781,8 @@ static int nand_patch(struct iboot_img *iboot_in, const struct nand_soc *soc, in
             int tmp = order[j]; order[j] = order[j - 1]; order[j - 1] = tmp;
         }
     size_t placed[3];
-    for (int n = 0; n < 3; n++) {
+    int grow = 0;
+    for (int n = 0; n < 3 && !grow; n++) {
         int i = order[n];
         size_t r;
         for (r = 0; r < nregions; r++) {
@@ -749,13 +794,23 @@ static int nand_patch(struct iboot_img *iboot_in, const struct nand_soc *soc, in
                 break;
             }
         }
-        if (r == nregions) {
-            printf("%s: No free space for %#zx bytes\n", __FUNCTION__, lengths[i]);
-            free(regions);
-            goto out;
-        }
+        if (r == nregions) grow = 1;
     }
     free(regions);
+    if (grow) {
+        size_t need = 0, at;
+        for (int i = 0; i < 3; i++) need += (lengths[i] + 0xf) & ~(size_t)0xf;
+        if (by_struct || !nand_grow_after_bss(iboot_in, base, need, &at)) {
+            printf("%s: No free space for %#zx bytes\n", __FUNCTION__, need);
+            goto out;
+        }
+        b = iboot_in->buf;
+        c.b = b;
+        for (int i = 0; i < 3; i++) {
+            placed[i] = at;
+            at += (lengths[i] + 0xf) & ~(size_t)0xf;
+        }
+    }
     for (int n = 0; n < 3; n++)
         memcpy(b + placed[order[n]], tables[order[n]], lengths[order[n]]);
     if (by_struct) {

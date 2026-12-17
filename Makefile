@@ -14,6 +14,7 @@ CFLAGS += -Wno-multichar
 
 SOURCES := main.c imageio.c arm32_dispatch.c \
 	arm32/driver.c arm32/finders.c arm32/functions.c arm32/patchers.c \
+	arm32/nandchips.c \
 	dfuuart.c kaslr64.c watchkaslr.c watchimage.c watchpatch.c watchoptions.c \
 	patchfinder64.c newpatch.c decoders.c instructions.c
 HEADERS := $(wildcard include/*.h arm32/include/*.h)

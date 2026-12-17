@@ -44,6 +44,7 @@ int ib32_patch_logo(struct iboot_img* iboot_in);
 int ib32_patch_dualboot_ibss(struct iboot_img* iboot_in);
 int ib32_patch_dualboot_ibec(struct iboot_img* iboot_in);
 int ib32_patch_dualboot(struct iboot_img* iboot_in);
+int ib32_patch_nand_chips(struct iboot_img* iboot_in);
 
 int ib32_ios1_info(struct iboot_img *image);
 int ib32_patch_ios1_img2(struct iboot_img *image);

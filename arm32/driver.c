@@ -20,7 +20,7 @@ int kairos_arm32_main(int argc, char **argv) {
     bool env = false, debug = false, partition = false;
     bool ramdisk = false, setenv = false, ticket = false, remote = false, local = false;
     bool kaslr = false, jump = false, logo = false, dualboot = false, uart = false;
-    bool rsa = false, nvram = false;
+    bool rsa = false, nvram = false, nand_chips = false;
     for (int i = 3; i < argc; ++i) {
         const char *option = argv[i];
         if (!strcmp(option, "-b") && i + 1 < argc) boot_args = argv[++i];
@@ -47,6 +47,7 @@ int kairos_arm32_main(int argc, char **argv) {
         else if (!strcmp(option, "--logo") || !strcmp(option, "--logo4")) logo = true;
         else if (!strcmp(option, "--dualboot")) dualboot = true;
         else if (!strcmp(option, "--early-uart")) uart = true;
+        else if (!strcmp(option, "--nand-chips")) nand_chips = true;
         else { fprintf(stderr, "Unsupported ARM32 option or missing argument: %s\n", option); return 1; }
     }
     if ((env && boot_args) || (local && remote)) {
@@ -121,7 +122,7 @@ int kairos_arm32_main(int argc, char **argv) {
         fputs("-a applies only to iBoot, which builds the kernel command line\n", stderr); goto failure;
     }
     if (ios1 && (partition || ramdisk || setenv || ticket || remote || local ||
-                 jump || logo || dualboot || uart)) {
+                 jump || logo || dualboot || uart || nand_chips)) {
         fputs("This option is not implemented for iPhone OS 1 IMG2 loaders\n", stderr); goto failure;
     }
     if (ios1 && !image.VERS)
@@ -130,6 +131,7 @@ int kairos_arm32_main(int argc, char **argv) {
         printf("[+] ARM32 iBoot-%u, %s backend\n", image.VERS,
                ios1 ? "iPhone OS 1 IMG2" : "Merculous/iBoot32Patcher");
 #define APPLY(call) do { if (!(call)) { fprintf(stderr, "ARM32 patch failed: %s\n", #call); goto failure; } } while (0)
+    if (nand_chips) APPLY(ib32_patch_nand_chips(&image));
     bool kernel = ib32_has_kernel_load(&image);
     if (!kernel && (boot_args || env || debug || kaslr || local || remote)) {
         fputs("Requested ARM32 options require a kernel-loading bootloader\n", stderr); goto failure;

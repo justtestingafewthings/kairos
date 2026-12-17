@@ -446,6 +446,27 @@ static void ib32_store32(void *buffer, uint32_t value) {
     memcpy(buffer, &value, sizeof(value));
 }
 
+static uint16_t ios1_h(const struct iboot_img *i, size_t p);
+static size_t ios1_bl(const struct iboot_img *i, size_t p);
+static int env_put_bl(struct iboot_img *i, size_t from, size_t to);
+
+/* Pre-4.0 GM iBoot (e.g. 822) lacks the "epoch 0 -> 1" fallback. */
+static size_t ib32_find_bare_epoch_wrapper(const struct iboot_img *i, size_t *fuse) {
+    static const uint8_t reader[] = {0x00,0x68,0x40,0x0a,0x00,0xf0,0x7f,0x00,0x70,0x47};
+    const uint8_t *b = i->buf, *hit = memmem(b, i->len, reader, sizeof(reader));
+    if (!hit || hit - b < 2 || memmem(hit+1, i->len-(size_t)(hit+1-b), reader, sizeof(reader))) return SIZE_MAX;
+    size_t f = (size_t)(hit - b) - 2, found = SIZE_MAX;
+    if ((ios1_h(i,f) & 0xff00) != 0x4800) return SIZE_MAX;
+    for (size_t p = 0; p + 10 <= i->len; p += 2) {
+        if (ios1_h(i,p) != 0xb580 || ios1_h(i,p+2) != 0xaf00 || ios1_h(i,p+8) != 0xbd80 ||
+            ios1_bl(i,p+4) != f) continue;
+        if (found != SIZE_MAX) return SIZE_MAX;
+        found = p;
+    }
+    *fuse = f;
+    return found;
+}
+
 /* Jump from iBoot to iOS 4.3.3 or lower iBoot via go command */
 int ib32_patch_433orlower_jumpiBoot(struct iboot_img* iboot_in) {
     printf("%s: Entering...\n", __FUNCTION__);
@@ -466,9 +487,14 @@ int ib32_patch_433orlower_jumpiBoot(struct iboot_img* iboot_in) {
 
     static const uint8_t patch_val[] = {0x00,0x28,0x08,0xbf,0x01,0x20,0x80,0xbd};
     void* patch_loc = memmem(iboot_in -> buf, iboot_in -> len, patch_val, sizeof(patch_val));
+    size_t fuse = SIZE_MAX, wrapper = SIZE_MAX;
     if (!patch_loc) {
-        printf("%s: Failed to find patch_offset string\n", __FUNCTION__);
-        return 0;
+        wrapper = ib32_find_bare_epoch_wrapper(iboot_in, &fuse);
+        if (wrapper == SIZE_MAX || (wrapper & 3)) {
+            printf("%s: Failed to find patch_offset string\n", __FUNCTION__);
+            return 0;
+        }
+        patch_loc = (uint8_t*)iboot_in->buf + wrapper;
     }
     printf("%s: Found patch_offset string: %p\n", __FUNCTION__, (void*) IB32_FILE_OFFSET(iboot_in, patch_loc));
     uint32_t iBoot4_fix_offset = IB32_FILE_OFFSET(iboot_in, patch_loc);
@@ -480,7 +506,9 @@ int ib32_patch_433orlower_jumpiBoot(struct iboot_img* iboot_in) {
         return 0;
     }
     payload = (uint8_t*)payload + sizeof(search_payload_header);
-    if (!ib32_image_contains(iboot_in, payload, 44)) {
+    static const uint8_t cave[60];
+    size_t need = wrapper == SIZE_MAX ? 44 : sizeof(cave);
+    if (!ib32_image_contains(iboot_in, payload, need) || (wrapper != SIZE_MAX && memcmp(payload, cave, need))) {
         printf("%s: Insufficient space for jump payload\n", __FUNCTION__);
         return 0;
     }
@@ -511,8 +539,19 @@ int ib32_patch_433orlower_jumpiBoot(struct iboot_img* iboot_in) {
     main_function->cmd_ptr = ib32_make_b_w(main_function_loc, payload_loc);
 
     /* fix jump to iBoot */
-    ib32_store32(patch_loc, 0xbf982801);patch_loc+=4;
-    ib32_store32(patch_loc, 0xbd802002);
+    if (wrapper != SIZE_MAX) {
+        size_t stub = payload_loc + 44;
+        uint8_t *s = (uint8_t*)iboot_in->buf + stub;
+        ib32_store32(s, 0xaf00b580);
+        env_put_bl(iboot_in, stub+4, fuse);
+        ib32_store32(s+8, 0xbf982801);
+        ib32_store32(s+12, 0xbd802002);
+        ib32_store32(patch_loc, ib32_make_b_w((int)wrapper, (int)stub));
+        printf("%s: Epoch clamp stub at %#zx for bare wrapper\n", __FUNCTION__, stub);
+    } else {
+        ib32_store32(patch_loc, 0xbf982801);patch_loc+=4;
+        ib32_store32(patch_loc, 0xbd802002);
+    }
 
     printf("%s: Leaving\n", __FUNCTION__);
     return 1;
@@ -1662,6 +1701,28 @@ static size_t env_getenv(const struct iboot_img *i) {
     return found;
 }
 
+static size_t env_unconditional_boot_args(const struct iboot_img *i) {
+    size_t getenv = env_getenv(i), found = SIZE_MAX;
+    if (getenv == SIZE_MAX) return SIZE_MAX;
+    uint32_t base = ib32_get_iboot_base_address(i->buf);
+    for (size_t p = 0x340; p+2 <= i->len; p += 2) {
+        unsigned reg; size_t w, slot = env_literal(i,p,&reg,&w);
+        if (slot == SIZE_MAX || reg != 0) continue;
+        uint32_t ptr = ios1_w(i,slot);
+        if (ptr < base || ptr-base > i->len-10 || memcmp((const char*)i->buf+(ptr-base),"boot-args",10)) continue;
+        size_t call = SIZE_MAX;
+        for (size_t q = p+w; call == SIZE_MAX && q <= p+w+8; q += 2) if (ios1_bl(i,q) == getenv) call = q;
+        if (call == SIZE_MAX) continue;
+        for (size_t q = call+4; q+4 <= i->len && q <= call+16; q += 2) {
+            if (ios1_h(i,q) != 0x2800 || ios1_h(i,q+2) != 0xbf08) continue;
+            if (found != SIZE_MAX) return SIZE_MAX;
+            found = p;
+            break;
+        }
+    }
+    return found;
+}
+
 /* The unused restore default string is overwritten with a getenv("boot-args") ?: "" helper. */
 int ib32_patch_env_boot_args(struct iboot_img *i) {
     static const char *const defaults[] = { DEFAULT_BOOTARGS_STR, DEFAULT_BOOTARGS_STR " -restore" };
@@ -1675,6 +1736,13 @@ int ib32_patch_env_boot_args(struct iboot_img *i) {
         if (!at) continue;
         matches += 1+(memmem(at+1, i->len-(size_t)(at+1-(const char*)b), defaults[k], n) != NULL);
         hit = at; size = n;
+    }
+    if (matches == 0) {
+        size_t site = env_unconditional_boot_args(i);
+        if (site != SIZE_MAX) {
+            printf("[+] Loader already reads boot-args from NVRAM at %#zx, nothing to patch\n", site);
+            return 1;
+        }
     }
     if (matches != 1) { fputs("Cannot find a unique restore boot-args default string\n",stderr); return 0; }
     size_t str = (size_t)(hit-(const char*)b), slot = SIZE_MAX, slots = 0;

@@ -405,7 +405,27 @@ int ib32_patch_boot_ramdisk(struct iboot_img* iboot_in) {
     return 1;
 }
 
+static int ib32_patch_logo4(struct iboot_img* iboot_in) {
+    printf("%s: Entering...\n", __FUNCTION__);
+    void* logo_loc = memmem(iboot_in -> buf, iboot_in -> len, "ogol", strlen("ogol"));
+    if (!logo_loc) {
+        printf("%s: Failed to find logo string\n", __FUNCTION__);
+        return 0;
+    }
+    printf("%s: Found main string: %p\n", __FUNCTION__, (void*) IB32_FILE_OFFSET(iboot_in, logo_loc));
+
+    printf("%s: Patching logo -> log4 ...\n", __FUNCTION__);
+    *(uint8_t*)logo_loc = 0x34;
+
+    printf("%s: Leaving...\n", __FUNCTION__);
+    return 1;
+}
+
 int ib32_patch_logo(struct iboot_img* iboot_in) {
+    /* iOS 4 iBoots reference the logo tag as a string, later ones as an immediate */
+    if (ib32_get_os_version(iboot_in) <= 4) {
+        return ib32_patch_logo4(iboot_in);
+    }
     printf("%s: Entering...\n", __FUNCTION__);
     uint8_t logo[] = {0x46, 0xF2, 0x6F, 0x70};
     uint8_t *logo_loc = memmem(iboot_in->buf, iboot_in->len, &logo, sizeof(logo));
@@ -417,22 +437,6 @@ int ib32_patch_logo(struct iboot_img* iboot_in) {
 
     printf("%s: Patching logo -> logb ...\n", __FUNCTION__);
     *(uint32_t*)logo_loc = 0x7062f246;
-
-    printf("%s: Leaving...\n", __FUNCTION__);
-    return 1;
-}
-
-int ib32_patch_logo4(struct iboot_img* iboot_in) {
-    printf("%s: Entering...\n", __FUNCTION__);
-    void* logo_loc = memmem(iboot_in -> buf, iboot_in -> len, "ogol", strlen("ogol"));
-    if (!logo_loc) {
-        printf("%s: Failed to find logo string\n", __FUNCTION__);
-        return 0;
-    }
-    printf("%s: Found main string: %p\n", __FUNCTION__, (void*) IB32_FILE_OFFSET(iboot_in, logo_loc));
-
-    printf("%s: Patching logo -> log4 ...\n", __FUNCTION__);
-    *(uint8_t*)logo_loc = 0x34;
 
     printf("%s: Leaving...\n", __FUNCTION__);
     return 1;

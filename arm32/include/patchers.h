@@ -41,7 +41,6 @@ int ib32_patch_boot_ramdisk(struct iboot_img* iboot_in);
 int ib32_patch_setenv_cmd(struct iboot_img* iboot_in);
 int ib32_patch_433orlower_jumpiBoot(struct iboot_img* iboot_in);
 int ib32_patch_logo(struct iboot_img* iboot_in);
-int ib32_patch_logo4(struct iboot_img* iboot_in);
 int ib32_patch_dualboot_ibss(struct iboot_img* iboot_in);
 int ib32_patch_dualboot_ibec(struct iboot_img* iboot_in);
 int ib32_patch_dualboot(struct iboot_img* iboot_in);

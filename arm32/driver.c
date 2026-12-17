@@ -19,7 +19,7 @@ int kairos_arm32_main(int argc, char **argv) {
     uint32_t address = 0;
     bool env = false, debug = false, partition = false;
     bool ramdisk = false, setenv = false, ticket = false, remote = false, local = false;
-    bool kaslr = false, jump = false, logo = false, logo4 = false, dualboot = false, uart = false;
+    bool kaslr = false, jump = false, logo = false, dualboot = false, uart = false;
     bool rsa = false, nvram = false;
     for (int i = 3; i < argc; ++i) {
         const char *option = argv[i];
@@ -44,13 +44,12 @@ int kairos_arm32_main(int argc, char **argv) {
         else if (!strcmp(option, "--remote-boot")) remote = true;
         else if (!strcmp(option, "--disable-kaslr")) kaslr = true;
         else if (!strcmp(option, "--433")) jump = true;
-        else if (!strcmp(option, "--logo")) logo = true;
-        else if (!strcmp(option, "--logo4")) logo4 = true;
+        else if (!strcmp(option, "--logo") || !strcmp(option, "--logo4")) logo = true;
         else if (!strcmp(option, "--dualboot")) dualboot = true;
         else if (!strcmp(option, "--early-uart")) uart = true;
         else { fprintf(stderr, "Unsupported ARM32 option or missing argument: %s\n", option); return 1; }
     }
-    if ((env && boot_args) || (local && remote) || (logo && logo4)) {
+    if ((env && boot_args) || (local && remote)) {
         fputs("Conflicting ARM32 patch options\n", stderr); return 1;
     }
     if (boot_args && strlen(boot_args) > 1023) {
@@ -122,7 +121,7 @@ int kairos_arm32_main(int argc, char **argv) {
         fputs("-a applies only to iBoot, which builds the kernel command line\n", stderr); goto failure;
     }
     if (ios1 && (partition || ramdisk || setenv || ticket || remote || local ||
-                 jump || logo || logo4 || dualboot || uart)) {
+                 jump || logo || dualboot || uart)) {
         fputs("This option is not implemented for iPhone OS 1 IMG2 loaders\n", stderr); goto failure;
     }
     if (ios1 && !image.VERS)
@@ -158,7 +157,6 @@ int kairos_arm32_main(int argc, char **argv) {
         if (remote || local) APPLY(ib32_patch_boot_mode(&image, remote ? 1 : 0));
     }
     if (logo) APPLY(ib32_patch_logo(&image));
-    if (logo4) APPLY(ib32_patch_logo4(&image));
     if (jump) APPLY(ib32_patch_433orlower_jumpiBoot(&image));
     if (ticket) APPLY(ib32_patch_ticket_check(&image));
     if (command) {

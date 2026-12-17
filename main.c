@@ -46,7 +46,7 @@ int main(int argc, char* argv[]) {
 		printf("\t\t\t\tcannot be combined with -b\n");
 		printf("ARM32 options: --ticket --local-boot --remote-boot\n");
 		printf("\t--boot-partition --boot-ramdisk --setenv\n");
-		printf("\t--logo --logo4 --433 --dualboot\n");
+		printf("\t--logo --433 --dualboot\n");
 		printf("\t-c [cmd] [location]\trelocate command handler\n");
 		printf("\t-n\t\t\tunlock nvram\n");
 		printf("\t-f, --fresh-nonce\tbypass cached nonce (requires a saved boot-nonce generator)\n");

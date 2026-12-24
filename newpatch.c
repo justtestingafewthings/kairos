@@ -262,6 +262,100 @@ static size_t a64_nonce_cache(const struct iboot64_img* image, size_t call) {
 	return branch;
 }
 
+/* LDR Wt,[Xn,#imm], possibly in the "load the register base and flags" helper of arm64e iOS 15. */
+static uint32_t a64_nonce_flag(const struct iboot64_img* image, size_t p) {
+	uint32_t op = a64_word(image, p);
+	if((op & 0xffc00000) == 0xb9400000)
+		return op;
+	size_t helper = a64_bl_target(image, p);
+	for(size_t q = helper; helper && q < helper + 24 && q + 8 <= image->len; q += 4)
+		if((a64_word(image, q) & 0xffc00000) == 0xb9400000)
+			return a64_word(image, q + 4) == 0xd65f03c0 ? a64_word(image, q) : 0;
+	return 0;
+}
+
+static int64_t a64_test_target(const struct iboot64_img* image, size_t p) {
+	return (int64_t)p + a64_signed((a64_word(image, p) >> 5) & 0x3fff, 14) * 4;
+}
+
+/* The same cache as a64_nonce_cache, where the compiler reordered it, spilled the
+   nonce, added bounds checks or (iOS 8) placed the cached path first. */
+static size_t a64_nonce_cache_reordered(const struct iboot64_img* image, size_t call, uint32_t* opcode) {
+	size_t branch = 0;
+	uint32_t flag = 0;
+	int inverted = 0;
+	if(call < 0x380 || image->len - call < 96)
+		return 0;
+	for(size_t p = call - 4; p + 32 >= call; p -= 4) {
+		uint32_t op = a64_word(image, p);
+		if((op & 0xfef80000) != 0x36080000) // TBZ/TBNZ Wn,#1
+			continue;
+		flag = a64_nonce_flag(image, p - 4);
+		if(!flag || (flag & 31) != (op & 31))
+			return 0;
+		inverted = !(op & 0x01000000);
+		branch = p;
+		break;
+	}
+	unsigned base = (flag >> 5) & 31;
+	if(!branch || base == 31 || (inverted && a64_test_target(image, branch) != (int64_t)call))
+		return 0;
+
+	uint32_t low_store = 0, high_store = 0;
+	unsigned high_reg = 31, flag_reg = 31, stage = 0;
+	size_t end = call + 4;
+	for(; stage < 6 && end < call + 48; end += 4) {
+		uint32_t op = a64_word(image, end);
+		if((op & 0xffffffe0) == 0xd360fc00 && !high_store) { // LSR Xn,X0,#32
+			high_reg = op & 31;
+			stage++;
+		} else if((op & 0xffc003ff) == (0xb9000000 | (base << 5)) && !low_store) {
+			low_store = op;
+			stage++;
+		} else if(high_reg != 31 && low_store && !high_store &&
+			op == (low_store | high_reg) + (1 << 10)) {
+			high_store = op;
+			stage++;
+		} else if(high_store && (op & ~31u) == (flag & ~31u)) {
+			flag_reg = op & 31;
+			stage++;
+		} else if(flag_reg != 31 && op == (0x321f0000 | (flag_reg << 5) | flag_reg)) {
+			stage++;
+		} else if(stage == 5 && op == (((flag & ~31u) | flag_reg) & ~0x00400000u)) {
+			stage++;
+		} else if((op & 0xffc003ff) != 0xf90003e0) { // STR X0,[SP,#imm]
+			return 0;
+		}
+	}
+	if(stage != 6)
+		return 0;
+
+	size_t cached = branch + 4, join = end, skip = call - 4;
+	if(!inverted) {
+		if(a64_test_target(image, branch) != (int64_t)end + 4)
+			return 0;
+		cached = end + 4;
+		skip = end;
+		join = 0;
+	}
+	uint32_t jump = a64_word(image, skip);
+	if((jump & 0xfc000000) != 0x14000000)
+		return 0;
+	int64_t target = (int64_t)skip + a64_signed(jump & 0x03ffffff, 26) * 4;
+	if(inverted ? target != (int64_t)join : (target <= (int64_t)cached || target > (int64_t)cached + 24))
+		return 0;
+	int loads = 0;
+	for(size_t p = cached; p < cached + 24 && (int64_t)p < (inverted ? (int64_t)skip : target); p += 4) {
+		uint32_t op = a64_word(image, p) & ~31u;
+		if(op == ((low_store & ~31u) | 0x00400000u)) loads |= 1;
+		if(op == ((high_store & ~31u) | 0x00400000u)) loads |= 2;
+	}
+	if(loads != 3)
+		return 0;
+	*opcode = inverted ? 0x14000000 | (uint32_t)((call - branch) / 4) : 0xd503201f;
+	return branch;
+}
+
 // Preserve the generator so repeated nonce queries remain deterministic.
 static int a64_nonce_keep_generator(const struct iboot64_img* image, size_t reader,
 	size_t string, size_t getter, size_t* removal, size_t* join) {
@@ -271,6 +365,7 @@ static int a64_nonce_keep_generator(const struct iboot64_img* image, size_t read
 	// Cleanup blocks can be reached by branches beyond the first RET.
 	uint8_t seen[0x600 / 4] = {0};
 	size_t work[0x600 / 4], work_count = 1;
+	int ranged = 0; // The name is passed as a bounds-checked range in memory.
 	work[0] = reader;
 	while(work_count) {
 		size_t p = work[--work_count];
@@ -284,8 +379,9 @@ static int a64_nonce_keep_generator(const struct iboot64_img* image, size_t read
 			size_t address, width;
 			int direct = a64_address(image, p, &reg, &address, &width) && address == string;
 			if(direct || (getter && a64_bl_target(image, p) == getter)) {
-				if((direct && reg != 0) || count == 3)
+				if(count == 3)
 					return -1;
+				ranged |= direct && reg != 0;
 				refs[count++] = p;
 			}
 			if(op == 0xd65f03c0 || op == 0xd65f0fff || op == 0xd65f0bff ||
@@ -311,7 +407,7 @@ static int a64_nonce_keep_generator(const struct iboot64_img* image, size_t read
 			p += 4;
 		}
 	}
-	if(!count || count > 2)
+	if(!count || count > 2 || (ranged && count != 1))
 		return -1;
 	if(count == 2 && refs[0] > refs[1]) {
 		size_t first = refs[0];
@@ -350,8 +446,8 @@ static int a64_nonce_keep_generator(const struct iboot64_img* image, size_t read
 		int parsed = 0;
 		for(size_t q = reader; q + 4 < refs[1]; q += 4)
 			if((a64_word(image, q) & 0xffc003ff) == 0xf80003a0 &&
-				(a64_word(image, q + 4) & 0x9f00001f) == (0x90000000 | saved))
-				parsed = 1; // STUR X0,[X29,#seed]; ADRP Xsaved,success marker.
+				(a64_word(image, q + 4) & 0x1f00001f) == (0x10000000 | saved))
+				parsed = 1; // STUR X0,[X29,#seed]; ADR/ADRP Xsaved,success marker.
 		if(!parsed)
 			return -1;
 		*removal = refs[1];
@@ -391,18 +487,19 @@ static int a64_nonce_keep_generator(const struct iboot64_img* image, size_t read
 
 int freshnonce_patch(struct iboot64_img* image) {
 	const char name[] = "com.apple.System.boot-nonce";
-	const uint8_t* found = memmem(image->buf, image->len, name, sizeof(name));
-	if(!found) {
+	if(!memmem(image->buf, image->len, name, sizeof(name))) {
 		WARN("Could not find ARM64 boot-nonce generator\n");
 		return -1;
 	}
-	size_t string = found - (const uint8_t *)image->buf, selected = 0,
-		selected_removal = 0, selected_join = 0;
+	size_t selected = 0, selected_removal = 0, selected_join = 0;
 	uint32_t selected_opcode = 0;
 	for(size_t ref = 0x340; ref + 12 <= image->len; ref += 4) {
 		unsigned reg;
-		size_t address, width;
-		if(!a64_address(image, ref, &reg, &address, &width) || address != string || reg != 0)
+		size_t string, width;
+		/* The NVRAM name table can hold a second copy of the string. */
+		if(!a64_address(image, ref, &reg, &string, &width) ||
+			image->len - string < sizeof(name) ||
+			memcmp((const uint8_t *)image->buf + string, name, sizeof(name)))
 			continue;
 		size_t readers[32], getters[32], count = 0;
 		size_t direct = a64_function(image, ref);
@@ -450,6 +547,8 @@ int freshnonce_patch(struct iboot64_img* image) {
 						opcode = 0x14000000 | (uint32_t)((q - branch) / 4);
 					}
 					if(!branch)
+						branch = a64_nonce_cache_reordered(image, q, &opcode);
+					if(!branch)
 						continue;
 					if(selected && (selected != branch || selected_removal != removal)) {
 						WARN("Ambiguous ARM64 nonce cache path\n");
@@ -491,14 +590,43 @@ static int a64_tag(const struct iboot64_img* image, size_t start,
 	return 0;
 }
 
+static int a64_epilogue_word(uint32_t op) {
+	return (op & 0xffc003ff) == 0x910003ff || // ADD SP,SP,#frame_size
+		(((op & 0xffc003e0) == 0xa94003e0 || (op & 0xffc003e0) == 0xa8c003e0) &&
+		 (op & 31) >= 19 && ((op >> 10) & 31) >= 19);
+}
+
+/* The compiler shares the end of the epilogue between functions. */
+static int a64_shared_epilogue(const struct iboot64_img* image, size_t p) {
+	for(size_t n = 0; n < 8 && p < image->len && image->len - p >= 4; n++, p += 4) {
+		uint32_t op = a64_word(image, p);
+		if(op == 0xd65f03c0)
+			return n != 0;
+		if(!a64_epilogue_word(op))
+			return 0;
+	}
+	return 0;
+}
+
 static size_t a64_sigcheck_result(const struct iboot64_img* image,
 	size_t start, size_t end) {
 	size_t selected = 0;
+	int pac = a64_word(image, start) == 0xd503237f;
 	for(size_t p = start; p + 4 <= end; p += 4) {
-		if(a64_word(image, p) != 0xd65f03c0 && a64_word(image, p) != 0xd65f0fff &&
-			a64_word(image, p) != 0xd65f0bff)
+		uint32_t last = a64_word(image, p);
+		int shared = 0;
+		if(pac && last != 0xd65f0fff)
+			continue; // Shared code without its own PAC entry can follow the function.
+		if((last & 0xfc000000) == 0x14000000) {
+			int64_t target = (int64_t)p + a64_signed(last & 0x03ffffff, 26) * 4;
+			if((target >= (int64_t)start && target < (int64_t)end) || target < 0x340 ||
+				(uint64_t)target >= image->len || !a64_shared_epilogue(image, (size_t)target))
+				continue;
+			shared = 1;
+		} else if(last != 0xd65f03c0 && last != 0xd65f0fff && last != 0xd65f0bff) {
 			continue;
-		int frame = 0, stack = 0, result = 0;
+		}
+		int frame = 0, stack = shared, result = 0;
 		for(size_t q = p; q >= start + 4 && p - q < 64;) {
 			q -= 4;
 			uint32_t op = a64_word(image, q);
@@ -515,8 +643,14 @@ static size_t a64_sigcheck_result(const struct iboot64_img* image,
 				stack = 1; // ADD SP,SP,#frame_size
 				continue;
 			}
-			if(op == 0xd503201f || op == 0xd50323bf || op == 0xd50323ff)
-				continue; // NOP or authenticate the restored return address.
+			if(op == 0xd503201f || op == 0xd50323bf || op == 0xd50323ff ||
+				op == 0xaa0103fe || op == 0xaa1e03e1)
+				continue; // NOP, AUTIxSP, or LR kept in X1 around a shared epilogue.
+			if((op & 0xfc000000) == 0x94000000 &&
+				a64_shared_epilogue(image, a64_bl_target(image, q))) {
+				stack = 1;
+				continue;
+			}
 			if((op & 0x7fe0ffff) == 0x2a0003e0 &&
 				((op >> 16) & 31) >= 19 && ((op >> 16) & 31) <= 28 && frame && stack) {
 				if(selected && selected != q)
@@ -530,6 +664,79 @@ static size_t a64_sigcheck_result(const struct iboot64_img* image,
 			return 0;
 	}
 	return selected;
+}
+
+/* Next PAC entry, for callbacks that are followed by unrelated functions. */
+static size_t a64_pac_end(const struct iboot64_img* image, size_t start, size_t end) {
+	if(start >= image->len || a64_word(image, start) != 0xd503237f)
+		return end;
+	for(size_t p = start + 4; p + 4 <= end; p += 4)
+		if(a64_word(image, p) == 0xd503237f)
+			return p;
+	return end;
+}
+
+static int a64_sigcheck_tags(const struct iboot64_img* image, size_t start, size_t end) {
+	return a64_tag(image, start, end, 0x454b4559) && // EKEY
+		a64_tag(image, start, end, 0x414d4e4d) && // AMNM
+		a64_tag(image, start, end, 0x424f5244); // BORD
+}
+
+/* arm64e getters: keep the bounds checks, drop the "property not set" paths. */
+static size_t a64_sigcheck_getter_pac(const struct iboot64_img* image, size_t start,
+	size_t edits[4], uint32_t words[4]) {
+	size_t count = 0, null = 0, end = 0;
+	if(start > image->len || image->len - start < 160 ||
+		a64_word(image, start) != 0xd503237f ||
+		a64_word(image, start + 4) != 0xa9bf7bfd ||
+		a64_word(image, start + 8) != 0x910003fd ||
+		(a64_word(image, start + 12) & 0xffff83e0) != 0xa9420020) // LDP Xn,Xm,[X1,#0x20]
+		return 0;
+	for(size_t p = start + 16; p < start + 160; p += 4) {
+		uint32_t op = a64_word(image, p);
+		if(op == 0xd2800000)
+			null = p; // MOV X0,#0
+		if(op == 0xd65f0fff) {
+			end = p;
+			break;
+		}
+	}
+	if(!end || a64_word(image, end - 4) != 0xa8c17bfd)
+		return 0;
+	size_t value = end - 8;
+	if(null) {
+		if(null != end - 8 || (a64_word(image, null - 4) & 0xfc000000) != 0x14000000)
+			return 0;
+		value = null - 8;
+	}
+	uint32_t select = a64_word(image, value);
+	if((select & 0xffe0efff) == 0x9a8003e0) { // CSEL X0,XZR,Xn,EQ/NE
+		unsigned pointer = (select >> 16) & 31;
+		int address = 0, flag = 0;
+		for(size_t p = value - 12; p < value; p += 4) {
+			uint32_t op = a64_word(image, p);
+			address |= (op & 0xffc0001f) == (0x91000000 | pointer);
+			flag |= (op & 0xffc00000) == 0x39400000;
+		}
+		if(pointer == 31 || !address || !flag)
+			return 0;
+		edits[count] = value;
+		words[count++] = 0xaa0003e0 | (pointer << 16);
+	} else if(!null || (select & 0xffc0001f) != 0x91000000) { // ADD X0,Xn,#property
+		return 0;
+	}
+	for(size_t p = start + 16; p < null; p += 4) {
+		uint32_t op = a64_word(image, p);
+		if((op & 0x7e000000) != 0x34000000 && (op & 0xff000010) != 0x54000000)
+			continue; // CBZ/CBNZ/B.cond
+		if((int64_t)p + a64_signed((op >> 5) & 0x7ffff, 19) * 4 != (int64_t)null)
+			continue;
+		if(count == 4)
+			return 0;
+		edits[count] = p;
+		words[count++] = 0xd503201f;
+	}
+	return count;
 }
 
 static size_t a64_sigcheck_getter(const struct iboot64_img* image, size_t start,
@@ -587,8 +794,8 @@ static size_t a64_sigcheck_getter(const struct iboot64_img* image, size_t start,
 }
 
 static int a64_sigcheck(struct iboot64_img* image) {
-	size_t selected = 0, selected_getter = 0;
-	unsigned selected_getter_register = 0;
+	size_t selected = 0, getters[4] = {0}, getter_count = 0;
+	uint32_t getter_words[4] = {0};
 	for(size_t p = 0x340; p + 4 <= image->len; p += 4) {
 		unsigned reg;
 		size_t table, width;
@@ -617,10 +824,28 @@ static int a64_sigcheck(struct iboot64_img* image) {
 		size_t end = (size_t)(next - image->base);
 		if(end <= callback || end - callback > 0x2000)
 			continue;
-		if(!a64_tag(image, callback, end, 0x454b4559) || // EKEY
-			!a64_tag(image, callback, end, 0x414d4e4d) || // AMNM
-			!a64_tag(image, callback, end, 0x424f5244)) // BORD
-			continue;
+		size_t body = callback, body_end = a64_pac_end(image, callback, end);
+		if(!a64_sigcheck_tags(image, body, body_end)) {
+			/* arm64e iOS 14.0-15.0 wraps the comparisons in a second function. */
+			size_t inner = 0;
+			for(size_t q = callback; q + 4 <= end; q += 4) {
+				size_t target = a64_bl_target(image, q);
+				if(!target || (target >= callback && target < end) ||
+					a64_word(image, target) != 0xd503237f)
+					continue;
+				size_t limit = image->len - target > 0x2000 ? target + 0x2000 : image->len;
+				limit = a64_pac_end(image, target, limit);
+				if(!a64_sigcheck_tags(image, target, limit))
+					continue;
+				if(inner && inner != target)
+					return -1;
+				inner = target;
+				body_end = limit;
+			}
+			if(!inner)
+				continue;
+			body = inner;
+		}
 		int stack_context = 0, call = 0;
 		for(size_t q = p + width; q + 4 <= image->len && q < p + width + 32; q += 4) {
 			uint32_t op = a64_word(image, q);
@@ -633,30 +858,89 @@ static int a64_sigcheck(struct iboot64_img* image) {
 		}
 		if(!stack_context || !call)
 			continue;
-		size_t result = a64_sigcheck_result(image, callback, end);
+		size_t result = a64_sigcheck_result(image, body, body_end);
+		size_t edits[4] = {0}, count;
+		uint32_t words[4] = {0};
 		unsigned getter_register = 0;
-		size_t getter = a64_sigcheck_getter(image, end, &getter_register);
-		if(!result || !getter)
+		edits[0] = a64_sigcheck_getter(image, end, &getter_register);
+		if(edits[0]) {
+			count = 1;
+			words[0] = 0xaa0003e0 | (getter_register << 16); // MOV X0,property pointer
+		} else {
+			count = a64_sigcheck_getter_pac(image, end, edits, words);
+		}
+		if(!result || !count)
 			continue;
-		if(selected && (selected != result || selected_getter != getter ||
-			selected_getter_register != getter_register)) {
+		if(selected && (selected != result || memcmp(getters, edits, sizeof(edits)))) {
 			WARN("Ambiguous ARM64 IMG4 property callback\n");
 			return -1;
 		}
 		selected = result;
-		selected_getter = getter;
-		selected_getter_register = getter_register;
+		getter_count = count;
+		memcpy(getters, edits, sizeof(edits));
+		memcpy(getter_words, words, sizeof(words));
 	}
 	if(!selected) {
 		WARN("Could not validate ARM64 IMG4 property callback\n");
 		return -1;
 	}
 	write_opcode(image->buf, selected, 0xd2800000); // MOV X0,#0
-	write_opcode(image->buf, selected_getter,
-		0xaa0003e0 | (selected_getter_register << 16)); // MOV X0,property pointer
-	LOG("Patched ARM64 IMG4 callback result at 0x%zx and getter pointer at 0x%zx\n",
-		selected, selected_getter);
+	LOG("Patched ARM64 IMG4 callback result at 0x%zx\n", selected);
+	for(size_t n = 0; n < getter_count; n++) {
+		write_opcode(image->buf, getters[n], getter_words[n]);
+		LOG("Patched ARM64 IMG4 property getter at 0x%zx\n", getters[n]);
+	}
 	return 0;
+}
+
+/* iBoot records at most 20 manifest properties and refuses to boot when the
+ * ticket has more, even with signature checks off. Boot with the ones that fit. */
+static void a64_manifest_overflow(struct iboot64_img* image) {
+	const char name[] = "chosen/manifest-properties";
+	const uint8_t* string = memmem(image->buf, image->len, name, sizeof(name));
+	size_t ref = string ? a64_xref(image, (size_t)(string - (const uint8_t *)image->buf)) : 0;
+	if(!ref)
+		return;
+	size_t selected = 0;
+	uint32_t opcode = 0;
+	for(size_t p = ref > 0xc0 ? ref - 0xc0 : 0x340; p < ref; p += 4) {
+		uint32_t load = a64_word(image, p), op = a64_word(image, p + 4);
+		if((load & 0xffc00000) != 0x39400000 || (load & 31) != (op & 31))
+			continue; // LDRB Wn,[Xm,#overflow]
+		int zero = (op & 0xff000000) == 0x34000000 || (op & 0xfff80000) == 0x36000000;
+		int set = (op & 0xff000000) == 0x35000000 || (op & 0xfff80000) == 0x37000000;
+		if(!zero && !set)
+			continue;
+		/* The "recorded" flag is the preceding byte of the same structure. */
+		int paired = 0;
+		for(size_t q = p - 4; q >= 0x340 && p - q <= 0x20; q -= 4) {
+			uint32_t prior = a64_word(image, q);
+			if((prior & 0xffc00000) == 0x39400000 &&
+				((prior >> 10) & 0xfff) + 1 == ((load >> 10) & 0xfff)) {
+				paired = 1;
+				break;
+			}
+		}
+		if(!paired)
+			continue;
+		int64_t distance = op & 0x02000000 ? a64_signed((op >> 5) & 0x3fff, 14) :
+			a64_signed((op >> 5) & 0x7ffff, 19);
+		int failure = zero ? a64_word(image, p + 8) & 0xffffffe0 : 0;
+		if(distance <= 0 || (zero && (uint32_t)failure != 0x12800000)) // MOVN Wn,#0
+			continue;
+		if(selected) {
+			selected = 0;
+			break;
+		}
+		selected = p + 4;
+		opcode = zero ? 0x14000000 | (uint32_t)distance : 0xd503201f;
+	}
+	if(!selected) {
+		WARN("Could not find the ARM64 manifest property limit, continuing without it\n");
+		return;
+	}
+	write_opcode(image->buf, selected, opcode);
+	LOG("Patched ARM64 manifest property limit at 0x%zx\n", selected);
 }
 
 static int a64_bootargs_context(const struct iboot64_img* image, size_t copy, unsigned format_register) {
@@ -668,14 +952,84 @@ static int a64_bootargs_context(const struct iboot64_img* image, size_t copy, un
 		size_t target, width;
 		if(!a64_address(image, p, &reg, &target, &width))
 			continue;
-		if(reg == (format_register == 2 ? 2 : 4) && image->len - target >= 6 && !memcmp(b + target, "rd=md0", 6))
+		if(reg == format_register && image->len - target >= 6 && !memcmp(b + target, "rd=md0", 6))
 			ramdisk = p;
-		if(reg == (format_register == 2 ? 4 : 1) && image->len - target >= 10 && !memcmp(b + target, " -restore\0", 10))
+		if(reg == (format_register == 4 ? 1 : 4) && image->len - target >= 10 && !memcmp(b + target, " -restore\0", 10))
 			restore = p;
 	}
 	size_t function = a64_function(image, copy);
 	return ramdisk && restore > ramdisk && function &&
 		a64_function(image, ramdisk) == function && a64_function(image, restore) == function;
+}
+
+/* The iPhone 11 14.0 build carries explicit bounds for the format string:
+ * ADR Xf,"%s"; NOP; STP; STP Xf,Xf; ADD Xe,Xf,#3 */
+static size_t a64_bootargs_bounded(const struct iboot64_img* image, size_t* bound) {
+	const uint8_t* b = image->buf;
+	const char arguments[] = "rd=md0 -restore";
+	size_t selected = 0;
+	for(size_t p = 0x540; p + 24 <= image->len; p += 4) {
+		unsigned reg;
+		size_t target, width;
+		if(!a64_address(image, p, &reg, &target, &width) || width != 4 ||
+			image->len - target < 3 || memcmp(b + target, "%s\0", 3) ||
+			a64_word(image, p + 4) != 0xd503201f)
+			continue;
+		size_t end = 0;
+		for(size_t q = p + 8; q < p + 24; q += 4)
+			if((a64_word(image, q) & 0xffffffe0) == (0x91000c00 | (reg << 5)))
+				end = q;
+		int context = 0;
+		for(size_t q = p - 0x200; end && q < p; q += 4) {
+			unsigned other;
+			size_t string, size;
+			if(a64_address(image, q, &other, &string, &size) &&
+				image->len - string >= sizeof(arguments) &&
+				!memcmp(b + string, arguments, sizeof(arguments)))
+				context = 1;
+		}
+		if(!context)
+			continue;
+		if(selected)
+			return 0;
+		selected = p;
+		*bound = end;
+	}
+	return selected;
+}
+
+static size_t a64_bootargs_padding(const struct iboot64_img* image, size_t selected,
+	size_t used, int relaxed) {
+	const uint8_t* b = image->buf;
+	size_t run = 0;
+	for(size_t p = 0x340; p < image->len; p++) {
+		if(!b[p]) {
+			run++;
+			continue;
+		}
+		if(!(p & 0x7ff) && run >= used + 32) { // 2 KiB alignment
+			/* Newer mBoot leaves less than 512 bytes before the next code
+			 * region. Accept that gap only after a terminal instruction and
+			 * before a BTI entry, never an arbitrary zero-filled data table. */
+			size_t start = p - run;
+			if(run < 512) {
+				if(start < 0x344 || (start & 3) || image->len - p < 4)
+					goto next_run;
+				uint32_t end = a64_word(image, start - 4);
+				if(((end & 0xfc000000) != 0x14000000 && end != 0xd65f03c0) ||
+					(a64_word(image, p) != 0xd50328bf && // BTI C
+					 (!relaxed || (p & 0xfff))))
+					goto next_run;
+			}
+			size_t candidate = p - used - 16;
+			int64_t distance = (int64_t)candidate - (int64_t)selected;
+			if(distance >= -(1LL << 20) && distance < (1LL << 20))
+				return candidate;
+		}
+	next_run:
+		run = 0;
+	}
+	return 0;
 }
 
 static int a64_bootargs(struct iboot64_img* image, const char* args) {
@@ -689,11 +1043,31 @@ static int a64_bootargs(struct iboot64_img* image, const char* args) {
 	for(size_t p = 0x340; p + 12 <= image->len; p += 4) {
 		unsigned reg;
 		size_t target, width;
-		if(!a64_address(image, p, &reg, &target, &width) || (reg != 2 && reg != 4) ||
-			image->len - target < 3 || memcmp(b + target, "%s\0", 3))
+		if(!a64_address(image, p, &reg, &target, &width) ||
+			(reg != 2 && reg != 4 && reg != 5) || image->len - target < 3 || memcmp(b + target, "%s\0", 3))
 			continue;
 		size_t store = p + width;
+		if(reg == 5) {
+			/* iOS 15/16 arm64e passes the destination bounds before the format. */
+			size_t call = store;
+			while(call + 4 <= image->len && call < store + 32 &&
+				(a64_word(image, call) & 0xfc000000) != 0x94000000)
+				call += 4;
+			if(call >= store + 32 || !a64_bl_target(image, call) ||
+				!a64_bootargs_context(image, p, reg))
+				continue;
+			if(selected) {
+				WARN("Ambiguous ARM64 boot-args formatting call\n");
+				return -1;
+			}
+			selected = p;
+			selected_width = width;
+			selected_register = reg;
+			continue;
+		}
 		if(reg == 2) {
+			if(width == 4 && a64_word(image, store) == 0xd503201f)
+				store += 4;
 			/* The bounded snprintf wrapper takes its format in X2. */
 			if(store + 12 > image->len ||
 				((a64_word(image, store) & 0xffc003ff) != 0x910003e0 &&
@@ -731,6 +1105,11 @@ static int a64_bootargs(struct iboot64_img* image, const char* args) {
 		selected_width = width;
 		selected_register = reg;
 	}
+	size_t bound = 0;
+	if(!selected && (selected = a64_bootargs_bounded(image, &bound))) {
+		selected_width = 4;
+		selected_register = a64_word(image, selected) & 31;
+	}
 	if(!selected) {
 		WARN("Could not validate ARM64 boot-args formatting call\n");
 		return -1;
@@ -743,34 +1122,13 @@ static int a64_bootargs(struct iboot64_img* image, const char* args) {
 			format[used++] = '%'; // Escape format specifiers.
 	}
 	format[used++] = 0;
-	size_t run = 0, storage = 0;
-	for(size_t p = 0x340; p < image->len; p++) {
-		if(!b[p]) {
-			run++;
-			continue;
-		}
-		if(!(p & 0x7ff) && run >= used + 32) { // 2 KiB alignment
-			/* Newer mBoot leaves less than 512 bytes before the next code
-			 * region. Accept that gap only after a terminal instruction and
-			 * before a BTI entry, never an arbitrary zero-filled data table. */
-			size_t start = p - run;
-			if(run < 512) {
-				if(start < 0x344 || (start & 3) || image->len - p < 4)
-					goto next_run;
-				uint32_t end = a64_word(image, start - 4);
-				if(((end & 0xfc000000) != 0x14000000 && end != 0xd65f03c0) ||
-					a64_word(image, p) != 0xd50328bf) // BTI C
-					goto next_run;
-			}
-			size_t candidate = p - used - 16;
-			int64_t distance = (int64_t)candidate - (int64_t)selected;
-			if(distance >= -(1LL << 20) && distance < (1LL << 20)) {
-				storage = candidate;
-				break;
-			}
-		}
-	next_run:
-		run = 0;
+	size_t storage = a64_bootargs_padding(image, selected, used, 0);
+	if(!storage)
+		storage = a64_bootargs_padding(image, selected, used, 1);
+	if(!storage && used <= 179) {
+		const uint8_t* text = memmem(b, image->len, CERT_STRING, strlen(CERT_STRING));
+		if(text)
+			storage = (size_t)(text - b);
 	}
 	if(!storage || (int64_t)storage - (int64_t)selected < -(1LL << 20) ||
 		(int64_t)storage - (int64_t)selected >= (1LL << 20)) {
@@ -781,6 +1139,8 @@ static int a64_bootargs(struct iboot64_img* image, const char* args) {
 	write_opcode(image->buf, selected, new_insn_adr(selected, selected_register, storage));
 	if(selected_width == 8)
 		write_opcode(image->buf, selected + 4, 0xd503201f);
+	if(bound)
+		write_opcode(image->buf, bound, (a64_word(image, bound) & 0xffc003ff) | ((uint32_t)used << 10));
 	LOG("Patched ARM64 boot-args format at 0x%zx, string at 0x%zx\n", selected, storage);
 	return 0;
 }
@@ -788,6 +1148,27 @@ static int a64_bootargs(struct iboot64_img* image, const char* args) {
 static int a64_debug(struct iboot64_img* image) {
 	const uint8_t* b = image->buf;
 	size_t selected = 0;
+	/* MOV W0,#0x20; BL security_allow_modes; CBZ W0 */
+	for(size_t p = 0x340; p + 4 <= image->len; p += 4) {
+		unsigned reg;
+		size_t target, width;
+		if(!a64_address(image, p, &reg, &target, &width) ||
+			image->len - target < 14 || memcmp(b + target, "debug-enabled\0", 14))
+			continue;
+		for(size_t q = p + width; q + 12 <= image->len && q < p + width + 160; q += 4) {
+			if(a64_word(image, q) == 0xd65f03c0 || a64_word(image, q) == 0xd65f0fff)
+				break;
+			if(a64_word(image, q) != 0x52800400 || !a64_bl_target(image, q + 4) ||
+				(a64_word(image, q + 8) & 0x7f00001f) != 0x34000000)
+				continue;
+			if(selected && selected != q + 4)
+				return -1;
+			selected = q + 4;
+			break;
+		}
+	}
+	if(selected)
+		goto patch;
 	for(size_t p = 0x340; p + 4 <= image->len; p += 4) {
 		unsigned reg;
 		size_t target, width;
@@ -814,6 +1195,7 @@ static int a64_debug(struct iboot64_img* image) {
 		WARN("Could not validate ARM64 debug permission call\n");
 		return -1;
 	}
+patch:
 	write_opcode(image->buf, selected, 0xd2800020); // MOV X0,#1
 	LOG("Patched ARM64 debug permission call at 0x%zx\n", selected);
 	return 0;
@@ -838,7 +1220,7 @@ static int a64_nvram_name(const struct iboot64_img* image, size_t p) {
 	return 0;
 }
 
-static int a64_return_zero(struct iboot64_img* image, size_t function) {
+static int a64_return_value(struct iboot64_img* image, size_t function, unsigned value) {
 	if(function > image->len || image->len - function < 8)
 		return -1;
 	uint32_t return_insn = new_ret_insn(-1);
@@ -854,9 +1236,13 @@ static int a64_return_zero(struct iboot64_img* image, size_t function) {
 		if(prior == 0xd503237f) return_insn = 0xd65f0fff;
 		if(prior == 0xd503233f) return_insn = 0xd65f0bff;
 	}
-	write_opcode(image->buf, function, new_mov_immediate_insn(0, 0, 1));
+	write_opcode(image->buf, function, new_mov_immediate_insn(0, value, 1));
 	write_opcode(image->buf, function + 4, return_insn);
 	return 0;
+}
+
+static int a64_return_zero(struct iboot64_img* image, size_t function) {
+	return a64_return_value(image, function, 0);
 }
 
 static int a64_nvram(struct iboot64_img* image) {
@@ -958,7 +1344,7 @@ static int a64_nvram_schema(struct iboot64_img* image) {
 	}
 	if(!short_table || !long_table || short_table == long_table ||
 		!a64_function(image, short_ref) || !a64_function(image, long_ref)) {
-		WARN("Invalid ARM64 NVRAM schema tables (short 0x%zx ref 0x%zx, long 0x%zx ref 0x%zx)\n",
+		LOG("Unrecognised ARM64 NVRAM schema tables (short 0x%zx ref 0x%zx, long 0x%zx ref 0x%zx)\n",
 			short_table, short_ref, long_table, long_ref);
 		return -1;
 	}
@@ -994,7 +1380,7 @@ static int a64_nvram_schema(struct iboot64_img* image) {
 	}
 	if(!short_deny || !long_deny || !namespace_deny ||
 		short_deny == long_deny || short_deny == namespace_deny || long_deny == namespace_deny) {
-		WARN("Invalid ARM64 NVRAM schema checks (short 0x%zx, long 0x%zx, namespace 0x%zx)\n",
+		LOG("Unrecognised ARM64 NVRAM schema checks (short 0x%zx, long 0x%zx, namespace 0x%zx)\n",
 			short_deny, long_deny, namespace_deny);
 		return -1;
 	}
@@ -1004,6 +1390,150 @@ static int a64_nvram_schema(struct iboot64_img* image) {
 	LOG("Patched ARM64 NVRAM restriction at 0x%zx\n", short_deny);
 	LOG("Patched ARM64 NVRAM restriction at 0x%zx\n", long_deny);
 	LOG("Patched ARM64 NVRAM restriction at 0x%zx\n", namespace_deny);
+	return 0;
+}
+
+static size_t a64_small_pac_function(const struct iboot64_img* image, size_t ref) {
+	size_t start = 0;
+	for(size_t p = ref; p >= 0x340 && ref - p <= 0x40; p -= 4)
+		if(a64_word(image, p) == 0xd503237f) {
+			start = p;
+			break;
+		}
+	for(size_t p = ref; start && p + 4 <= image->len && p < start + 0x120; p += 4)
+		if(a64_word(image, p) == 0xd65f0fff || a64_word(image, p) == 0xd65f03c0)
+			return start;
+	return 0;
+}
+
+/* arm64e iOS 14.0-18.0: the same tables with explicit string bounds. */
+static int a64_nvram_bounded(struct iboot64_img* image) {
+	const uint8_t* b = image->buf;
+	size_t functions[3] = {0}, count = 0;
+	for(size_t p = 0x340; p + 0x20 <= image->len; p += 8) {
+		if(!a64_nvram_string(image, p, "debug-uarts") ||
+			!a64_nvram_string(image, p + 0x10, "debug-uarts") ||
+			!a64_nvram_string(image, p + 0x18, "debug-uarts"))
+			continue;
+		size_t start = p, function = 0;
+		while(start >= 0x360 && p - start < 0x400 && a64_nvram_name(image, start - 0x20) &&
+			a64_pointer(image, start - 0x20) == a64_pointer(image, start - 0x10))
+			start -= 0x20;
+		for(size_t q = 0x340; q + 8 <= image->len; q += 4) {
+			unsigned reg;
+			size_t target, width;
+			if(!a64_address(image, q, &reg, &target, &width) || (target & 7) ||
+				target + 0x20 < start || target > start)
+				continue;
+			size_t candidate = a64_small_pac_function(image, q);
+			if(!candidate || candidate == function)
+				continue;
+			if(function)
+				goto missing;
+			function = candidate;
+		}
+		if(!function || count == 2)
+			goto missing;
+		functions[count++] = function;
+	}
+	const char system[] = "com.apple.System.";
+	const uint8_t* string = memmem(b, image->len, system, sizeof(system));
+	if(string)
+		functions[2] = a64_small_pac_function(image, a64_xref(image, (size_t)(string - b)));
+	if(count != 2 || !functions[2] || functions[0] == functions[1] ||
+		functions[0] == functions[2] || functions[1] == functions[2])
+		goto missing;
+	for(size_t i = 0; i < 3; i++) {
+		if(a64_return_zero(image, functions[i]) < 0) return -1;
+		LOG("Patched ARM64 NVRAM restriction at 0x%zx\n", functions[i]);
+	}
+	return 0;
+missing:
+	WARN("Could not find the ARM64 NVRAM restrictions\n");
+	return -1;
+}
+
+/* check_bootmode() caches its answer behind a one-byte flag. */
+static int a64_bootmode_function(const struct iboot64_img* image, size_t function) {
+	if(!function || image->len - function < 40)
+		return 0;
+	for(size_t p = function; p < function + 28; p += 4) {
+		uint32_t load = a64_word(image, p);
+		if((load & 0xffc00000) == 0x39400000 &&
+			a64_word(image, p + 4) == (0x7100041f | ((load & 31) << 5)) &&
+			(a64_word(image, p + 8) & 0xff00001f) == 0x54000001)
+			return 1;
+	}
+	return 0;
+}
+
+/* iOS 7-9 have no boot mode; main() boots when "auto-boot" is true and enters recovery otherwise. */
+static int a64_autoboot_patch(struct iboot64_img* image, bool remote) {
+	const uint8_t* b = image->buf;
+	size_t site = 0;
+	if(memmem(b, image->len, "Remote", 7))
+		return -1;
+	for(size_t p = 0x344; p + 20 <= image->len; p += 4) {
+		unsigned reg;
+		size_t target, width;
+		if(!a64_address(image, p, &reg, &target, &width) || reg != 0 ||
+			image->len - target < 10 || memcmp(b + target, "auto-boot", 10) ||
+			(a64_word(image, p - 4) & 0x7fffffff) != 0x52800001) // MOV X1,#0
+			continue;
+		size_t call = p + width;
+		if(a64_word(image, call) == 0xd503201f)
+			call += 4;
+		uint32_t op = a64_word(image, call), save = a64_word(image, call + 4);
+		if((!a64_bl_target(image, call) && (op & ~0x20u) != 0x52800000) ||
+			(save & 0xffffffe0) != 0xaa0003e0 || (save & 31) < 19 || (save & 31) > 28)
+			continue;
+		if(site)
+			return -1;
+		site = call;
+	}
+	if(!site)
+		return -1;
+	write_opcode(image->buf, site, 0x52800000 | (remote ? 0 : 1 << 5));
+	LOG("Forced ARM64 %s at 0x%zx\n", remote ? "recovery mode" : "auto-boot", site);
+	return 0;
+}
+
+int boot_mode_patch64(struct iboot64_img* image, bool remote) {
+	const uint8_t* b = image->buf;
+	size_t function = 0;
+	for(size_t p = 0x340; p + 8 <= image->len && !function; p += 4) {
+		unsigned reg;
+		size_t target, width;
+		if(!a64_address(image, p, &reg, &target, &width) ||
+			image->len - target < 6 || memcmp(b + target, "Local\0", 6))
+			continue;
+		for(size_t q = p - 4; q >= 0x340 && p - q <= 0x30; q -= 4)
+			if((a64_word(image, q) & 0xfc000000) == 0x94000000) {
+				function = a64_bl_target(image, q);
+				break;
+			}
+		if(!a64_bootmode_function(image, function))
+			function = 0;
+	}
+	if(!function) {
+		const uint8_t* string = memmem(b, image->len, "debug-uarts", 12);
+		size_t ref = string ? a64_xref(image, (size_t)(string - b)) : 0;
+		unsigned calls = 0;
+		for(size_t p = ref; ref && p + 4 <= image->len && p < ref + 0x200; p += 4)
+			if((a64_word(image, p) & 0xfc000000) == 0x94000000 && ++calls == 3) {
+				function = a64_bl_target(image, p);
+				break;
+			}
+		if(!a64_bootmode_function(image, function)) {
+			if(!a64_autoboot_patch(image, remote))
+				return 0;
+			WARN("Could not find the ARM64 boot mode check\n");
+			return -1;
+		}
+	}
+	if(a64_return_value(image, function, remote) < 0)
+		return -1;
+	LOG("Forced ARM64 %s boot at 0x%zx\n", remote ? "remote" : "local", function);
 	return 0;
 }
 
@@ -1050,13 +1580,16 @@ uint64_t get_iboot64_base_address(struct iboot64_img* iboot_in) {  // modified f
 		if(iboot_in->len >= 0x340 &&
 			(!memcmp((uint8_t *)iboot_in->buf + 0x280, "mBoot-", 6) ||
 			 !memcmp((uint8_t *)iboot_in->buf + 0x300, "mBoot-", 6))) {
-			uint32_t load = a64_word(iboot_in, 8);
-			int64_t literal = 8 + a64_signed((load >> 5) & 0x7ffff, 19) * 4;
-			if(a64_word(iboot_in, 0) != 0x90000000 ||
-				a64_word(iboot_in, 4) != 0x91000000 ||
+			size_t start = 0;
+			while(start < 0x40 && a64_word(iboot_in, start) != 0x90000000)
+				start += 4; // Skip EL2 setup before ADRP X0,#0.
+			uint32_t load = a64_word(iboot_in, start + 8);
+			int64_t literal = (int64_t)start + 8 + a64_signed((load >> 5) & 0x7ffff, 19) * 4;
+			if(a64_word(iboot_in, start) != 0x90000000 ||
+				a64_word(iboot_in, start + 4) != 0x91000000 ||
 				(load & 0xff00001f) != 0x58000001 ||
-				(a64_word(iboot_in, 12) & 0xfc000000) != 0x94000000 ||
-				a64_word(iboot_in, 16) != 0xeb00003f ||
+				(a64_word(iboot_in, start + 12) & 0xfc000000) != 0x94000000 ||
+				a64_word(iboot_in, start + 16) != 0xeb00003f ||
 				literal < (!memcmp((uint8_t *)iboot_in->buf + 0x280, "mBoot-", 6) ? 0x300 : 0x340) ||
 				(uint64_t)literal > iboot_in->len - 8)
 				return 0;
@@ -1215,16 +1748,6 @@ int doFinalBootArgs(struct iboot64_img* iboot_in, addr_t xref, addr_t default_ar
 		}
 	}
 	return 0;
-}
-
-void do_kdbg_mov(struct iboot64_img* iboot_in, addr_t xref) {
-	// find second bl instruction
-	xref = get_next_nth_insn(iboot_in->buf,xref,2,bl);
-	LOG("Found second bl after debug-enabled xref at 0x%llx\n",xref);
-	// now we need to change this bl to movz x0, #1
-	uint32_t movOp = new_mov_immediate_insn(0,1,1);
-	write_opcode(iboot_in->buf,xref,movOp);
-	LOG("Wrote MOVZ X0, #1 to 0x%llx\n",xref+iboot_in->base);
 }
 
 static bool checkIMG4Ref(uint8_t* buf, addr_t xref) {
@@ -1409,7 +1932,8 @@ static int do_rsa_sigcheck_patch(struct iboot64_img* iboot_in, addr_t img4Xref, 
 }
 
 int patch_boot_args64(struct iboot64_img* iboot_in, char* bootargs) {
-	if(iboot_in->VERS >= 7429)
+	size_t bound;
+	if(iboot_in->VERS >= 7429 || a64_bootargs_bounded(iboot_in, &bound))
 		return a64_bootargs(iboot_in, bootargs);
 	// find current boot-args
 	void* default_loc = NULL;
@@ -1496,28 +2020,10 @@ int patch_boot_args64(struct iboot64_img* iboot_in, char* bootargs) {
 }
 
 int enable_kernel_debug(struct iboot64_img* iboot_in) {
-	if(iboot_in->VERS >= 7429)
-		return a64_debug(iboot_in);
-	void* debugLoc = NULL;
-	debugLoc = memmem(iboot_in->buf,iboot_in->len,"debug-enabled",strlen("debug-enabled"));
-	if(!debugLoc) {
-		WARN("Could not find debug-enabled string\n");
-		return -1;
-	}
-	LOG("Found debug-enabled string at %p\n",GET_IBOOT_FILE_OFFSET(iboot_in,debugLoc));
-	uint64_t debugEnabledXref = iboot64_ref(iboot_in,debugLoc);
-	if(!debugEnabledXref) {
-		WARN("Could not find debug-enabled xref\n");
-		return -1;
-	}
-	LOG("Found debug-enabled xref at 0x%llx\n",debugEnabledXref);
-	// now hand off ctrl to patchfinder to get rid of bl and replace with an unconditional mov
-	do_kdbg_mov(iboot_in,debugEnabledXref);
-	LOG("Enabled kernel debug\n");
-	return 0;
+	return a64_debug(iboot_in);
 }
 
-int rsa_sigcheck_patch(struct iboot64_img* iboot_in, bool pac) {
+static int a64_rsa_sigcheck(struct iboot64_img* iboot_in, bool pac) {
 	/* iOS 12 arm64e callbacks return with RETAB. The legacy RET scan
 	 * otherwise runs into the following property getter. */
 	if(iboot_in->VERS >= 7429 ||
@@ -1536,7 +2042,16 @@ int rsa_sigcheck_patch(struct iboot64_img* iboot_in, bool pac) {
 		return -1;
 	}
 	LOG("Found IMG4 xref at 0x%llx\n",img4Ref);
-	return do_rsa_sigcheck_patch(iboot_in, img4Ref, pac);
+	if(do_rsa_sigcheck_patch(iboot_in, img4Ref, pac) >= 0)
+		return 0;
+	return pac && iboot_in->VERS >= 6723 ? a64_sigcheck(iboot_in) : -1;
+}
+
+int rsa_sigcheck_patch(struct iboot64_img* iboot_in, bool pac) {
+	if(a64_rsa_sigcheck(iboot_in, pac) < 0)
+		return -1;
+	a64_manifest_overflow(iboot_in);
+	return 0;
 }
 
 int do_command_handler_patch(struct iboot64_img* iboot_in, char* command, uintptr_t ptr) { // useful for kicking off iBoot payloads
@@ -1579,8 +2094,8 @@ int do_command_handler_patch(struct iboot64_img* iboot_in, char* command, uintpt
 
 int unlock_nvram(struct iboot64_img* iboot_in) {
 	if(iboot_in->VERS >= 7429) {
-		if(a64_nvram(iboot_in) == 0) return 0;
-		return a64_nvram_schema(iboot_in);
+		if(a64_nvram(iboot_in) == 0 || a64_nvram_schema(iboot_in) == 0) return 0;
+		return a64_nvram_bounded(iboot_in);
 	}
 	void* debuguartLoc = memmem(iboot_in->buf,iboot_in->len,"debug-uarts",strlen("debug-uarts"));
 	if(!debuguartLoc) {
@@ -1590,6 +2105,7 @@ int unlock_nvram(struct iboot64_img* iboot_in) {
 	LOG("Found debug-uarts string at %p\n",GET_IBOOT64_ADDR(iboot_in,debuguartLoc));
 	void* debuguartRef = iboot64_memmem(iboot_in,debuguartLoc);
 	if(!debuguartRef) {
+		if(a64_nvram_bounded(iboot_in) == 0) return 0;
 		WARN("Unable to find debug-uarts reference\n");
 		return -1;
 	}
@@ -1625,7 +2141,7 @@ int unlock_nvram(struct iboot64_img* iboot_in) {
 	LOG("Found env whitelist at 0x%llx\n",envWhitelist);
 	addr_t blacklistFunc2 = xref64(iboot_in->buf,0,iboot_in->len,envWhitelist);
 	int legacy_shared_list = 0;
-	if(!blacklistFunc2 && iboot_in->VERS < 2261) {
+	if(!blacklistFunc2 && iboot_in->VERS < 2817) {
 		static const char* const legacy[] = {"auto-boot", "boot-args", "debug-uarts", "filesize"};
 		size_t count = sizeof(legacy) / sizeof(legacy[0]);
 		legacy_shared_list = envWhitelist - setenvWhitelist == (count + 1) * 8;
@@ -1726,7 +2242,7 @@ int sepless_boot_patch(struct iboot64_img* image) {
 		selected_return = ret;
 	}
 	if(!selected) {
-		WARN("Could not find mBoot SEP region lock check\n");
+		WARN("This image has no SEP region lock panic to remove (iOS 27+, A13 and later)\n");
 		return -1;
 	}
 	uint32_t tbz = a64_word(image, selected), patched = (tbz & ~(0x3fffu << 5)) |

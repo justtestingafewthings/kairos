@@ -135,11 +135,13 @@ static int k64_masked_classic(const struct iboot64_img *image,size_t p,unsigned 
     unsigned masked,entropy;uint64_t mask;
     if(!k64_and(k64_word(image,p-12),&masked,&entropy,&mask) || mask!=0x1fe00000 ||
        !k64_load_stack(k64_word(image,p-16),entropy,0)) return 0;
-    uint32_t tst=k64_word(image,p-8);unsigned ignored,used;uint64_t testmask;
+    /* A9 iOS 9 loads the fallback before the test. */
+    int swapped=(k64_word(image,p-4)&0x7f80001f)==0x7200001f;
+    uint32_t tst=k64_word(image,swapped?p-4:p-8);unsigned ignored,used;uint64_t testmask;
     if((tst&0x7f80001f)!=0x7200001f ||
        !k64_and(tst&~0x6000001fu,&ignored,&used,&testmask) || used!=entropy || testmask!=mask) return 0;
     unsigned fallback;uint64_t bias;
-    if(!k64_mov(k64_word(image,p-4),&fallback,&bias) || bias!=0x20000000 ||
+    if(!k64_mov(k64_word(image,swapped?p-8:p-4),&fallback,&bias) || bias!=0x20000000 ||
        (csel && (((terminal>>5)&31)!=fallback || ((terminal>>16)&31)!=masked))) return 0;
     unsigned physical,virtual_;uint64_t congruence;
     if(!(k64_and(k64_word(image,p+4),&physical,&virtual_,&congruence) &&
@@ -148,6 +150,56 @@ static int k64_masked_classic(const struct iboot64_img *image,size_t p,unsigned 
     unsigned size_reg;uint64_t size;
     if(!k64_mov(k64_word(image,p-24),&size_reg,&size) || size_reg!=1 || size!=8) return 0;
     *reg=dst;return 1;
+}
+/* The random value is an eight-byte stack buffer filled by the preceding call. */
+static int k64_stack_entropy(const struct iboot64_img *image,size_t p,unsigned reg) {
+    for(size_t q=p-4;q>=0x360 && p-q<=64;q-=4) {
+        uint32_t w=k64_word(image,q);
+        if(k64_load_stack(w,reg,0)) {
+            unsigned arg;uint64_t size;
+            return (k64_word(image,q-4)&0xfc000000)==0x94000000 &&
+                k64_mov(k64_word(image,q-8),&arg,&size) && arg==1 && size==8;
+        }
+        if((w&0x7c000000)==0x14000000) return 0;
+        if((w&0xff000010)==0x54000000 || (w&0x7e000000)==0x34000000) continue;
+        if((w&31)==reg) return 0;
+    }
+    return 0;
+}
+/* iOS 12.0 adds whole 2 MiB steps to a base rounded up past the reserved region. */
+static int k64_rounded(const struct iboot64_img *image,size_t p,unsigned *reg) {
+    if(p<0x3c0 || image->len-p<64) return 0;
+    unsigned rd,rn;uint64_t value;uint32_t op=k64_word(image,p);
+    if(!(k64_and(op,&rd,&rn,&value) && (op>>31) && value==0x1fe00000 && rd==rn) &&
+       !(k64_mov(op,&rd,&value) && !value)) return 0;
+    unsigned base,from,sum,a,b,shift,virt,low;uint64_t mask;
+    if(!k64_and(k64_word(image,p+4),&base,&from,&mask) || mask!=~UINT64_C(0x1fffff) || base!=from ||
+       !k64_add(k64_word(image,p+8),&sum,&a,&b,&shift) || shift || sum!=rd ||
+       !((a==rd && b==base) || (a==base && b==rd)) ||
+       !k64_add(k64_word(image,p+12),&virt,&a,&b,&shift) || shift || (a!=rd && b!=rd) ||
+       !k64_and(k64_word(image,p+16),&low,&from,&mask) || from!=virt || mask!=0x1fffffe ||
+       !k64_stack_entropy(image,p,rd)) return 0;
+    *reg=rd;return 2;
+}
+/* arm64e iOS 14-15 calls a helper that reads "kaslr-slide" and returns the entropy in X0. */
+static int k64_returned_entropy(const struct iboot64_img *image,size_t p) {
+    static const char name[]="kaslr-slide";
+    if((k64_word(image,p-4)&0xfc000000)!=0x94000000) return 0;
+    for(size_t q=p-8;q>=0x340 && p-q<=48;q-=4) {
+        uint32_t w=k64_word(image,q);
+        if((w&0x1f000000)!=0x10000000) continue;
+        int64_t offset=(int64_t)(((w>>5)&0x7ffff)<<2|((w>>29)&3));
+        if(offset&0x100000) offset-=0x200000;
+        int64_t target;
+        if(w>>31) {
+            uint32_t add=k64_word(image,q+4);
+            if((add&0xffc00000)!=0x91000000 || ((add>>5)&31)!=(w&31)) continue;
+            target=(int64_t)((image->base+q)&~UINT64_C(0xfff))-(int64_t)image->base+offset*4096+((add>>10)&0xfff);
+        } else target=(int64_t)q+offset;
+        if(target>=0 && (uint64_t)target+sizeof(name)<=image->len &&
+           !memcmp((uint8_t *)image->buf+target,name,sizeof(name))) return 1;
+    }
+    return 0;
 }
 static int k64_shifted_minimum(const struct iboot64_img *image,size_t p,unsigned *reg) {
     if(p<0x3c0 || image->len-p<96) return 0;
@@ -196,14 +248,15 @@ static int k64_shifted_minimum(const struct iboot64_img *image,size_t p,unsigned
 static int k64_modern(const struct iboot64_img *image,size_t p,unsigned *reg) {
     if(p<0x370 || image->len-p<64) return 0;
     uint32_t op=k64_word(image,p);unsigned rd,rn;uint64_t mask;
-    int masked=k64_and(op,&rd,&rn,&mask) && (op>>31) && mask==0x1fffc000 && rd==rn;
+    int returned=k64_returned_entropy(image,p);
+    int masked=k64_and(op,&rd,&rn,&mask) && (op>>31) && mask==0x1fffc000 && (returned?rn==0:rd==rn);
     uint64_t value;unsigned already;
     if(!masked) {
         if(!k64_mov(op,&already,&value) || value) return 0;
         rd=rn=already;
     }
     size_t entropy_load=K64_NONE;
-    for(size_t q=p-4;q>=0x340 && p-q<=96;q-=4) {
+    for(size_t q=p-4;!returned && q>=0x340 && p-q<=96;q-=4) {
         uint32_t w=k64_word(image,q);
         if(k64_load_stack(w,rn,0)) {entropy_load=q;break;}
         if((w&0xfc000000)==0x94000000) break;
@@ -211,14 +264,14 @@ static int k64_modern(const struct iboot64_img *image,size_t p,unsigned *reg) {
            (w&0x7e000000)==0x34000000 || (w&0x7e000000)==0x36000000) continue;
         if((w&31)==rn) break;
     }
-    if(entropy_load==K64_NONE) return 0;
+    if(entropy_load==K64_NONE && !returned) return 0;
     size_t call=K64_NONE;
-    for(size_t q=entropy_load-4;q>=entropy_load-24;q-=4) {
+    for(size_t q=entropy_load-4;!returned && q>=entropy_load-24;q-=4) {
         if((k64_word(image,q)&0xfc000000)==0x94000000) {call=q;break;}
     }
-    if(call==K64_NONE) return 0;
-    int eight=0;
-    for(size_t q=call-4;q>=call-24;q-=4) {
+    if(call==K64_NONE && !returned) return 0;
+    int eight=returned;
+    for(size_t q=call-4;!returned && q>=call-24;q-=4) {
         unsigned arg;uint64_t size;
         if(k64_mov(k64_word(image,q),&arg,&size) && size==8 && (arg==1 || arg==4)) eight=1;
     }
@@ -260,9 +313,20 @@ static int k64_modern(const struct iboot64_img *image,size_t p,unsigned *reg) {
                 else if(w==(0xaa0003e0u|(sum<<16)|virt)) move=1;
                 else if((w&0xff000010)==0x54000000 && ((w&15)==8 || (w&15)==9)) edge=1;
                 else if((w&0xffe0ffe0)==0xaa0003e0 && (w&31)!=sum && (w&31)!=virt) {}
+                else if((w&0xffc003e0)==0xf90003e0) {} /* STR Xt,[SP,#imm] */
                 else break;
                 if(compare && edge && (move || sum!=virt)) {virt_correction=1;break;}
             }
+        }
+    }
+    /* iOS 27.3 moves the physical address up by whole 32 MiB steps instead. */
+    if(!virt_correction) {
+        for(size_t q=low+4;q<=low+36 && q+4<=image->len;q+=4) {
+            unsigned x,y;uint64_t align;uint32_t next=k64_word(image,q+4);
+            if(k64_and(k64_word(image,q),&x,&y,&align) && x==y && align==~UINT64_C(0x1ffffff) &&
+               (next&0xffe0fc00)==0xaa000000 && (next&31)==lowreg &&
+               ((((next>>5)&31)==x && ((next>>16)&31)==lowreg) ||
+                (((next>>16)&31)==x && ((next>>5)&31)==lowreg))) {virt_correction=1;break;}
         }
     }
     if(!subtraction || !lower_edge || !virt_correction) return 0;
@@ -278,6 +342,7 @@ int arm64_disable_kaslr(struct iboot64_img *image) {
         unsigned reg;int kind=k64_classic(image,p,&reg);
         if(!kind) kind=k64_masked_classic(image,p,&reg)?1:k64_modern(image,p,&reg);
         if(!kind) kind=k64_shifted_minimum(image,p,&reg);
+        if(!kind) kind=k64_rounded(image,p,&reg);
         if(!kind) continue;
         if(selected!=K64_NONE && selected!=p) {
             fputs("[!] Ambiguous ARM64 kernel-slide selection, no changes made\n",stderr);return -1;

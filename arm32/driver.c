@@ -166,8 +166,8 @@ int kairos_arm32_main(int argc, char **argv) {
             ib32_patch_ios1_env_boot_args(&image) : ib32_patch_env_boot_args(&image));
         if (debug) APPLY(ios1 ? ib32_patch_ios1_debug(&image) : ib32_patch_debug_enabled(&image));
         if (kaslr) {
-            if (os >= 10) {
-                /* iOS 10 uses entropy arithmetic instead of the PIE branch. */
+            if (os >= 9) {
+                /* iOS 9 and 10 use entropy arithmetic instead of the PIE branch. */
                 struct iboot64_img view = {0};
                 view.buf = image.buf;
                 view.len = image.len;

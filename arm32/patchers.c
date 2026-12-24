@@ -314,34 +314,58 @@ int ib32_patch_boot_args(struct iboot_img* iboot_in, const char* boot_args) {
 	return 1;
 }
 
+static void ib32_store16(void *buffer, uint16_t value) {
+    memcpy(buffer, &value, sizeof(value));
+}
+
+static void ib32_store32(void *buffer, uint32_t value) {
+    memcpy(buffer, &value, sizeof(value));
+}
+
+/* iOS 6-8 slide kernels with MH_PIE (0x20 in the third flags byte) when the
+ * caller allows it. Take the "not allowed" side of the branch above that test. */
 int ib32_disable_kaslr(struct iboot_img* iboot_in) {
-	printf("%s: Entering...\n", __FUNCTION__);
-	printf("%s: Finding __TEXT LDR\n", __FUNCTION__);
-    char* text_ldr =  ib32_find_next_LDR_insn_with_str(iboot_in, "__TEXT");
-    if(!text_ldr) {
-        printf("%s: Failed to find __TEXT LDR\n", __FUNCTION__);
+    uint8_t *b = iboot_in->buf;
+    size_t site = 0;
+    uint16_t replacement = 0;
+#define H(p) ((uint16_t)(b[p] | b[(p) + 1] << 8))
+    for (size_t test = 0x80; test + 0x80 <= iboot_in->len; test += 2) {
+        if ((H(test) & 0xfff0) != 0xf010 || H(test + 2) != 0x0f20) continue; /* TST.W Rn,#0x20 */
+        size_t load = test - 2;
+        while (load > test - 6 && (H(load) & 0xffc0) != 0x7e80) load -= 2;
+        if ((H(load) & 0xffc7) != (0x7e80 | (H(test) & 15))) continue; /* LDRB Rn,[Rm,#0x1a] */
+        int random = 0;
+        for (size_t p = test + 4; p < test + 0x60; p += 2) {
+            /* MOV.W Rd,#0x1000000 and ADD.W Rd,Rn,Rm,LSL #21 */
+            if (H(p) == 0xf04f && (H(p + 2) & 0xf0ff) == 0x7080) random |= 1;
+            if ((H(p) & 0xfff0) == 0xeb00 && (H(p + 2) & 0xf0f0) == 0x5040) random |= 2;
+        }
+        if (random != 3) continue;
+        size_t branch = 0, patched = (H(load - 2) & 0xf800) == 0xe000 ? load - 2 : 0;
+        for (size_t p = load - 2; !branch && p >= load - 0x12; p -= 2) {
+            if ((H(p) & 0xfe00) == 0xd000) branch = p; /* BEQ/BNE */
+            if (H(p) == 0xbf00) patched = p;
+        }
+        if (!branch) branch = patched;
+        if (!branch || site) {
+            printf("%s: Could not validate the kernel slide selection\n", __FUNCTION__);
+            return 0;
+        }
+        site = branch;
+        replacement = H(branch);
+        if ((replacement & 0xff00) == 0xd000) /* BEQ skips the slide: B */
+            replacement = 0xe000 | ((uint16_t)(int8_t)b[branch] & 0x7ff);
+        else if ((replacement & 0xff00) == 0xd100) /* BNE enters it: NOP */
+            replacement = 0xbf00;
+    }
+#undef H
+    if (!site) {
+        printf("%s: Could not find the kernel slide selection\n", __FUNCTION__);
         return 0;
     }
-    printf("%s: Found __TEXT LDR at %p\n", __FUNCTION__, (void*) IB32_ADDRESS(iboot_in, text_ldr));
-    printf("%s: Finding push\n", __FUNCTION__);
-    void* push = ib32_push_search(text_ldr, 0x200, 1);
-    if(!push) {
-        printf("%s: Failed to find push\n", __FUNCTION__);
-        return 0;
-    }
-	printf("%s: Found push at %p\n", __FUNCTION__, (void*) IB32_ADDRESS(iboot_in, push));
-    printf("%s: Finding bne\n", __FUNCTION__);
-    char* bne = ib32_branch_thumb_conditional_search(push, 0x50, 0);
-    if(!bne) {
-        printf("%s: Failed to find bne\n", __FUNCTION__);
-        return 0;
-    }
-    printf("%s: Found bne at %p\n", __FUNCTION__, (void*) IB32_ADDRESS(iboot_in, bne));
-    printf("%s: nopping bne\n", __FUNCTION__);
-    bne[0] = 0x00;
-    bne[1] = 0xBF;
-	printf("%s: Leaving\n", __FUNCTION__);
-	return 1;
+    ib32_store16(b + site, replacement);
+    printf("%s: Kernel slide disabled at 0x%zx\n", __FUNCTION__, site);
+    return 1;
 }
 
 int ib32_patch_boot_partition(struct iboot_img* iboot_in, int ver) {
@@ -468,14 +492,6 @@ int ib32_patch_retag(struct iboot_img* iboot_in, const char *old_tag, const char
     }
     printf("%s: Leaving...\n", __FUNCTION__);
     return 1;
-}
-
-static void ib32_store16(void *buffer, uint16_t value) {
-    memcpy(buffer, &value, sizeof(value));
-}
-
-static void ib32_store32(void *buffer, uint32_t value) {
-    memcpy(buffer, &value, sizeof(value));
 }
 
 static uint16_t ios1_h(const struct iboot_img *i, size_t p);
@@ -916,14 +932,75 @@ int ib32_patch_rsa_check(struct iboot_img* iboot_in) {
     printf("%s: Patching BL verify_shsh at %p...\n", __FUNCTION__, (void*) IB32_FILE_OFFSET(iboot_in, bl_verify_shsh));
 
     /* BL verify_shsh --> MOVS R0, #0; STR R0, [R3] */
-    *(uint32_t*)bl_verify_shsh = bswap32(0x00201860);
+    ib32_store32(bl_verify_shsh, bswap32(0x00201860));
 
     printf("%s: Leaving...\n", __FUNCTION__);
     return 1;
 }
 
+/* The literal that LDR Rt,[PC,#imm] at p loads, or 0. */
+static uint32_t ib32_literal(const struct iboot_img* iboot_in, size_t p, uint16_t rt) {
+    const uint8_t *b = iboot_in->buf;
+    uint16_t load = (uint16_t)(b[p] | b[p + 1] << 8);
+    size_t literal = ((p + 4) & ~(size_t)3) + (load & 0xff) * 4;
+    uint32_t value;
+    if ((load & 0xff00) != (0x4800 | rt << 8) || literal + 4 > iboot_in->len) return 0;
+    memcpy(&value, b + literal, 4);
+    return value;
+}
+
+/* Before iOS 10 there is no boot mode; main() boots when "auto-boot" is true.
+ * iOS 2-4.0 get it as a string and compare it with "true". */
+static int ib32_patch_auto_boot(struct iboot_img* iboot_in, int value) {
+    uint8_t *b = iboot_in->buf;
+    uint32_t base = ib32_get_iboot_base_address(iboot_in->buf);
+    size_t site = 0, load_site = 0, true_site = 0;
+    for (size_t p = 0x40; p + 40 <= iboot_in->len; p += 2) {
+        uint32_t address = ib32_literal(iboot_in, p, 0) - base;
+        if (address >= iboot_in->len - 10) continue;
+        int is_true = !memcmp(b + address, "true", 5);
+        if (!is_true && memcmp(b + address, "auto-boot", 10)) continue;
+        for (size_t q = p + 2; q <= p + 8; q += 2) {
+            uint16_t first = (uint16_t)(b[q] | b[q + 1] << 8), second = (uint16_t)(b[q + 2] | b[q + 3] << 8);
+            int forced = ((first & ~1) == 0x2000 || first == 0x46c0) && second == 0x46c0;
+            if (!forced && ((first & 0xf800) != 0xf000 || (second & 0xd000) != 0xd000)) continue;
+            uint16_t next = (uint16_t)(b[q + 4] | b[q + 5] << 8), after = (uint16_t)(b[q + 6] | b[q + 7] << 8);
+            /* Only the getter's result is kept: MOV/ADDS/SUBS Rd,R0. */
+            if ((next & 0xff78) != 0x4600 && (after & 0xff78) != 0x4600 && (next & 0xfdf8) != 0x1c00) break;
+            size_t compare = 0;
+            for (size_t r = q + 6; r <= q + 16 && !compare; r += 2) {
+                uint32_t string = ib32_literal(iboot_in, r, 1) - base;
+                if (string < iboot_in->len - 5 && !memcmp(b + string, "true", 5)) compare = r;
+            }
+            if (is_true && !(compare && forced)) break;
+            if (site) return 0;
+            site = q;
+            load_site = p;
+            true_site = compare;
+            break;
+        }
+    }
+    if (!site) return 0;
+    if (true_site && value) {
+        size_t literal = ((true_site + 4) & ~(size_t)3) + b[true_site] * 4;
+        size_t distance = (literal - ((load_site + 4) & ~(size_t)3)) / 4;
+        if (distance > 0xff) return 0;
+        b[load_site] = (uint8_t)distance;
+        ib32_store32(b + site, 0x46c046c0);
+    } else {
+        ib32_store32(b + site, 0x46c02000 | (uint32_t)value);
+    }
+    printf("%s: Forced %s at 0x%zx\n", __FUNCTION__, value ? "auto-boot" : "recovery mode", site);
+    return 1;
+}
+
 int ib32_patch_boot_mode(struct iboot_img* iboot_in, int mode) {
     printf("%s: Entering...\n", __FUNCTION__);
+    if (!memmem(iboot_in->buf, iboot_in->len, "Remote", 7)) {
+        if (ib32_patch_auto_boot(iboot_in, !mode)) return 1;
+        printf("%s: This image does not choose between boot modes\n", __FUNCTION__);
+        return 0;
+    }
     char* var_str_loc = ib32_memstr(iboot_in->buf, iboot_in->len, "debug-uarts");
     if(!var_str_loc) {
         printf("%s: Unable to find %s string!\n", __FUNCTION__, "debug-uarts");
@@ -1059,7 +1136,7 @@ int ib32_patch_ticket_check(struct iboot_img* iboot_in) {
         }
     }
     if (!ldr_intruction) {
-        printf("%s: Unable to find ticket verifier reference!\n", __FUNCTION__);
+        printf("%s: This image does not compare the ticket's iBoot version (iOS 5+ iBEC, iOS 9+ iBoot)\n", __FUNCTION__);
         return 0;
     }
 

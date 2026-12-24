@@ -334,6 +334,10 @@ void* ib32_ldr_to(const void* loc) {
         if (i == 0) {
             break;
         }
+        if (i & 1) { /* the search is bytewise */
+            i++;
+            continue;
+        }
 
         uint32_t dw = *(uint32_t*)i;
         uintptr_t ldr_target = ((i + 4) & ~3) + ((dw & 0xff) << 2);
@@ -464,8 +468,7 @@ void* ib32_resolve_bl32(const void* bl) {
     jump |= bits.immediate << 12;
     jump |= exts.immediate << 1;
     jump |= exts.x;
-    jump <<= 7;
-    jump >>= 7;
+    jump = (int32_t)((uint32_t)jump << 7) >> 7;
 
     return (void*) (bl + 4 + jump);
 }
@@ -507,5 +510,11 @@ void ib32_set_MOVW_insn_val(void* offset, uint8_t rd, uint16_t val) {
 }
 
 uint32_t ib32_get_iBoot_type(struct iboot_img* iboot_in) {
-    return *(uint32_t*)(iboot_in->buf + 0x200);
+    const char *banner = (const char*)iboot_in->buf + 0x200;
+    uint32_t type;
+    /* iOS 10 names iBSS and iBEC by stage. */
+    if (!memcmp(banner, "iBootStage1", 11)) banner = "iBSS";
+    else if (!memcmp(banner, "iBootStage2", 11)) banner = "iBEC";
+    memcpy(&type, banner, sizeof(type));
+    return type;
 }

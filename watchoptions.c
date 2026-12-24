@@ -495,6 +495,18 @@ static int unrestricted_setenv(const struct iboot64_img* img, size_t namespace_c
 	return 0;
 }
 
+/* Literal pool data can decode as a load, so skip references outside functions. */
+static size_t function_ref(const struct iboot64_img* img, size_t target, unsigned* reg,
+	size_t* function) {
+	size_t l;
+	for(size_t x = ref(img, target, 0, reg, &l); x != SIZE_MAX; x = ref(img, target, x + 2, reg, &l)) {
+		*function = function_start(img, x);
+		if(*function != SIZE_MAX)
+			return x;
+	}
+	return SIZE_MAX;
+}
+
 int watch_nvram_patch(struct iboot64_img* img) {
 	size_t str = find_string(img, "debug-uarts");
 	if(str == SIZE_MAX)
@@ -515,11 +527,10 @@ int watch_nvram_patch(struct iboot64_img* img) {
 		if(start < 4 || rd32(img, start - 4) || count >= 2)
 			continue;
 		unsigned reg;
-		size_t l, x = ref(img, start, 0, &reg, &l);
+		size_t l, f, x = ref(img, start, 0, &reg, &l);
 		if(x == SIZE_MAX)
 			continue;
-		size_t f = function_start(img, x);
-		if(f == SIZE_MAX)
+		if(function_ref(img, start, &reg, &f) == SIZE_MAX)
 			return -1;
 		if(count && funcs[0] == f)
 			continue;
@@ -549,13 +560,10 @@ int watch_nvram_patch(struct iboot64_img* img) {
 		}
 		shared_policy_list |= found == (1u << (sizeof(policy) / sizeof(policy[0]))) - 1;
 	}
-	size_t system = find_string(img, "com.apple.System."), l;
+	size_t system = find_string(img, "com.apple.System."), namespace_check;
 	unsigned reg;
-	size_t x = ref(img, system, 0, &reg, &l);
+	size_t x = function_ref(img, system, &reg, &namespace_check);
 	if(x == SIZE_MAX || reg != 1 || x + 4 > img->len || rd16(img, x + 2) != 0x2211)
-		return -1;
-	size_t namespace_check = function_start(img, x);
-	if(namespace_check == SIZE_MAX)
 		return -1;
 	int namespace_only = count == 0 && unrestricted_setenv(img, namespace_check);
 	if(count != 2 && !(count == 1 && (legacy_shared_list || shared_policy_list)) &&

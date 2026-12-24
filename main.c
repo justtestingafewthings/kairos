@@ -44,7 +44,9 @@ int main(int argc, char* argv[]) {
 		printf("\t--sepless-boot\t\tallow mBoot bootx without rsepfirmware\n");
 		printf("\t-a\t\t\tuse the boot-args NVRAM variable as kernel boot-args (ARM32 iBoot)\n");
 		printf("\t\t\t\tcannot be combined with -b\n");
-		printf("ARM32 options: --ticket --local-boot --remote-boot\n");
+		printf("\t--local-boot\t\tforce local boot (ARM32, ARM64)\n");
+		printf("\t--remote-boot\t\tforce remote boot (ARM32, ARM64)\n");
+		printf("ARM32 options: --ticket\n");
 		printf("\t--boot-partition --boot-ramdisk --setenv\n");
 		printf("\t--433 --dualboot\n");
 		printf("\t--retag <old> <new>\tload the new img3 type in place of old\n");
@@ -77,6 +79,8 @@ int main(int argc, char* argv[]) {
 	bool doRsa = false;
 	bool doStorageKeys = false;
 	bool doSeplessBoot = false;
+	bool doLocalBoot = false;
+	bool doRemoteBoot = false;
 
 	for(int i = 3; i < argc; i++) {
 		if(!strcmp(argv[i], "-b") && i + 1 < argc) {
@@ -103,6 +107,10 @@ int main(int argc, char* argv[]) {
 			doStorageKeys = true;
 		} else if(!strcmp(argv[i], "--sepless-boot")) {
 			doSeplessBoot = true;
+		} else if(!strcmp(argv[i], "--local-boot")) {
+			doLocalBoot = true;
+		} else if(!strcmp(argv[i], "--remote-boot")) {
+			doRemoteBoot = true;
 		} else if(!strcmp(argv[i], "-n")) {
 			doNvramUnlock = true;
 		} else if(!strcmp(argv[i], "-f") || !strcmp(argv[i], "--fresh-nonce")) {
@@ -119,8 +127,13 @@ int main(int argc, char* argv[]) {
 		WARN("Command name cannot be empty\n");
 		return 1;
 	}
-	if(freshNonceOnly && (doNvramUnlock || bootArgs || command_str || doUart || doKaslr || doDebug || doRsa || doStorageKeys || doSeplessBoot)) {
+	if(freshNonceOnly && (doNvramUnlock || bootArgs || command_str || doUart || doKaslr || doDebug || doRsa || doStorageKeys || doSeplessBoot ||
+		doLocalBoot || doRemoteBoot)) {
 		WARN("--fresh-nonce-only cannot be combined with other patch options\n");
+		return 1;
+	}
+	if(doLocalBoot && doRemoteBoot) {
+		WARN("--local-boot and --remote-boot cannot be combined\n");
 		return 1;
 	}
 	if(kairos_check_paths(inFile, outFile))
@@ -164,6 +177,7 @@ int main(int argc, char* argv[]) {
 	uint32_t base;
 	if(watch_image_info(iboot_in.buf, iboot_in.len, &base)) {
 		if(doStorageKeys) { WARN("Legacy ARM64 storage keys are not applicable to Thumb Watch images\n");goto patch_failed; }
+		if(doLocalBoot || doRemoteBoot) { WARN("Boot mode patches are not applicable to Thumb Watch images\n");goto patch_failed; }
 		if(doSeplessBoot) { WARN("--sepless-boot applies only to ARM64 mBoot images\n");goto patch_failed; }
 		iboot_in.base = base;
 		get_iboot64_version(&iboot_in);
@@ -233,7 +247,7 @@ int main(int argc, char* argv[]) {
 		goto patch_failed;
 	}
 	LOG("Base address: 0x%" PRIx64 "\n",iboot_in.base);
-	if((bootArgs || doKaslr || doDebug || doSeplessBoot) && !has_kernel_load_k(&iboot_in)) {
+	if((bootArgs || doKaslr || doDebug || doSeplessBoot || doLocalBoot || doRemoteBoot) && !has_kernel_load_k(&iboot_in)) {
 		WARN("Requested options require a kernel-loading ARM64 bootloader\n");
 		goto patch_failed;
 	}
@@ -269,6 +283,8 @@ int main(int argc, char* argv[]) {
 				goto patch_failed;
 			}
 		}
+		if((doLocalBoot || doRemoteBoot) && boot_mode_patch64(&iboot_in, doRemoteBoot) < 0)
+			goto patch_failed;
 		if(doSeplessBoot && sepless_boot_patch(&iboot_in) < 0)
 			goto patch_failed;
 		if(doDebug) {

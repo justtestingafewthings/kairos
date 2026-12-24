@@ -6,14 +6,15 @@ Supports ARM32 and ARM64 iBoot images.
 
 Patches include:
 
-* RSA signature check removal (`-r` / `--rsa`)
+* RSA signature check removal (`-r` / `--rsa`); on ARM64 this also lifts the 20 manifest property limit
 * boot arguments (`-b` to embed them in the image)
 * NVRAM boot arguments (`-a`, ARM32 iBoot): boot the kernel with the `boot-args` NVRAM variable instead of the built-in default
 * kernel debug (`-d` / `--debug`)
 * command handler modification (`-c`)
 * kernel address randomization removal (`--disable-kaslr`, iOS 6+)
 * early iBSS/LLB UART initialization (`--early-uart`, iOS 5+)
-* ARM32 ticket, boot mode, partition, ramdisk, environment, image retag and dualboot patches
+* forced local or remote boot (`--local-boot`, `--remote-boot`); before iOS 10 this forces `auto-boot` on or off
+* ARM32 ticket, partition, ramdisk, environment, image retag and dualboot patches
 * NVRAM unlock (`-n`)
 * nonce cache bypass and generator preservation (`-f`, ARM64 and Watch)
 * bootx without `rsepfirmware` (`--sepless-boot`, ARM64 mBoot)

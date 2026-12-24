@@ -90,15 +90,28 @@ static int du_a64_argument(const uint8_t *b, size_t n, size_t p) {
     return (value&0xffc0001f)==0x39400000 && ((value>>5)&31)==reg &&
            ((value>>10)&0xfff)==offset;
 }
+/* arm64e: the same GPIO read and setter call, with other code around them. */
+static int du_a64e_argument(const uint8_t *b, size_t n, size_t p) {
+    uint32_t value=du_word(b,p-4);
+    if ((value&0xffc0001f)!=0x39400000 && value!=0x52800060) return 0; /* LDRB W0 or forced */
+    for (size_t q=p-8;q>p-0x38 && q>=0x360;q-=4) {
+        if (du_a64_call(b,n,q)==SIZE_MAX) continue;
+        for (size_t a=q-4;a>=q-0x18;a-=4)
+            if (du_word(b,a)==0x52800020 || du_word(b,a)==0x320003e0) return 1;
+        return 0;
+    }
+    return 0;
+}
 static int du_a64_patch(uint8_t *b,size_t n) {
-    /* Raw ARM64 entry points start with ADRP or B. */
-    uint32_t first=du_word(b,0);
-    if ((first&0x9f000000)!=0x90000000 && (first&0xfc000000)!=0x14000000) return -1;
-    if (!memchr(b+0x280,0,0x40) || memcmp(b+0x280,"iBoot-",6)) return -1;
+    if (memcmp(b+0x200,"iBoot",5) && memcmp(b+0x280,"iBoot",5)) {
+        fputs("[!] Early UART patch requires a decrypted iBoot image\n",stderr);
+        return -1;
+    }
     size_t selected=SIZE_MAX,setter=SIZE_MAX;
-    for(size_t p=0x350;p+8<=n;p+=4) {
+    for(int variant=0;variant<2 && selected==SIZE_MAX;variant++) for(size_t p=0x350;p+8<=n;p+=4) {
         size_t target=du_a64_call(b,n,p);
-        if(target==SIZE_MAX || !du_a64_setter(b,n,target) || !du_a64_argument(b,n,p)) continue;
+        if(target==SIZE_MAX || !du_a64_setter(b,n,target) ||
+           !(variant?du_a64e_argument(b,n,p):du_a64_argument(b,n,p))) continue;
         if(selected!=SIZE_MAX && selected!=p-4) {
             fputs("[!] Ambiguous early ARM64 UART initialization, no changes made\n",stderr);
             return -1;

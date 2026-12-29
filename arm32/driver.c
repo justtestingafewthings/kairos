@@ -189,9 +189,10 @@ int kairos_arm32_main(int argc, char **argv) {
         APPLY(ib32_patch_cmd_handler(&image, command, address));
     }
     if (rsa) APPLY(img2 ? ib32_patch_ios1_img2(&image) : ib32_patch_rsa_check(&image));
+    /* --boot-partition overwrites the string this one looks for on iOS 9+ */
+    if (keep_part) APPLY(ib32_patch_keep_env_partition(&image));
     if (partition) APPLY(ib32_patch_boot_partition(&image, os >= 9));
     if (ramdisk) APPLY(ib32_patch_boot_ramdisk(&image));
-    if (keep_part) APPLY(ib32_patch_keep_env_partition(&image));
     if (nvram) {
         struct iboot64_img view = {0};
         view.buf = image.buf;view.len = image.len;

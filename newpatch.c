@@ -1191,10 +1191,34 @@ static int a64_debug(struct iboot64_img* image) {
 			break;
 		}
 	}
-	if(!selected) {
-		WARN("Could not validate ARM64 debug permission call\n");
-		return -1;
+	if(selected)
+		goto patch;
+	/* Storage-key patching shares this capability call on some iOS 9 iBoots
+	 * and rewrites it to force the 0x20 debug capability open first, leaving no
+	 * BL for the scans above. Accept an already-forced call as debug enabled. */
+	for(size_t p = 0x340; p + 4 <= image->len; p += 4) {
+		unsigned reg;
+		size_t target, width;
+		if(!a64_address(image, p, &reg, &target, &width) ||
+			image->len - target < 14 || memcmp(b + target, "debug-enabled\0", 14))
+			continue;
+		for(size_t q = p + width; q + 8 <= image->len && q < p + width + 160; q += 4) {
+			uint32_t op = a64_word(image, q);
+			if(op == 0xd65f03c0 || (op & 0xfc000000) == 0x14000000)
+				break;
+			if(op != 0x52800400 && op != 0x321b03e0) // MOV W0,#0x20 (MOVZ or ORR)
+				continue;
+			uint32_t next = a64_word(image, q + 4);
+			if(next == 0xd503201f)
+				next = a64_word(image, q + 8);
+			if(next == 0x52800020 || next == 0xd2800020) { // MOV W0/X0,#1
+				LOG("ARM64 debug permission already forced near 0x%zx\n", q);
+				return 0;
+			}
+		}
 	}
+	WARN("Could not validate ARM64 debug permission call\n");
+	return -1;
 patch:
 	write_opcode(image->buf, selected, 0xd2800020); // MOV X0,#1
 	LOG("Patched ARM64 debug permission call at 0x%zx\n", selected);

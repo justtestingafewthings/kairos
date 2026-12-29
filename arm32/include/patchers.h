@@ -39,6 +39,7 @@ int ib32_disable_kaslr(struct iboot_img* iboot_in);
 int ib32_patch_boot_partition(struct iboot_img* iboot_in, int ver);
 int ib32_patch_boot_ramdisk(struct iboot_img* iboot_in);
 int ib32_patch_setenv_cmd(struct iboot_img* iboot_in);
+int ib32_patch_keep_env_partition(struct iboot_img* iboot_in);
 int ib32_patch_433orlower_jumpiBoot(struct iboot_img* iboot_in);
 int ib32_patch_retag(struct iboot_img* iboot_in, const char *old_tag, const char *new_tag);
 int ib32_patch_dualboot_ibss(struct iboot_img* iboot_in);

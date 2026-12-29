@@ -18,7 +18,7 @@ int kairos_arm32_main(int argc, char **argv) {
     char *boot_args = NULL, *command = NULL;
     uint32_t address = 0;
     bool env = false, debug = false, partition = false;
-    bool ramdisk = false, setenv = false, ticket = false, remote = false, local = false;
+    bool ramdisk = false, setenv = false, ticket = false, remote = false, local = false, keep_part = false;
     bool kaslr = false, jump = false, dualboot = false, uart = false;
     const char *retag_from[8], *retag_to[8];
     int retags = 0;
@@ -40,6 +40,7 @@ int kairos_arm32_main(int argc, char **argv) {
         else if (!strcmp(option, "--boot-partition")) partition = true;
         else if (!strcmp(option, "--boot-ramdisk")) ramdisk = true;
         else if (!strcmp(option, "--setenv")) setenv = true;
+        else if (!strcmp(option, "--keep-env-partition")) keep_part = true;
         else if (!strcmp(option, "-n")) nvram = true;
         else if (!strcmp(option, "--ticket")) ticket = true;
         else if (!strcmp(option, "--local-boot")) local = true;
@@ -135,11 +136,14 @@ int kairos_arm32_main(int argc, char **argv) {
     if (kaslr && os < 6) {
         fputs("Kernel address randomization requires iOS 6 or later\n", stderr); goto failure;
     }
+    if (keep_part && !ios1 && os < 5) {
+        fputs("--keep-env-partition requires iOS 5 or later\n", stderr); goto failure;
+    }
     if (env && !ios1 && memcmp(bytes + 0x200, "iBoot for ", 10) &&
         memcmp(bytes + 0x200, "iBootStage2 for ", 16)) {
         fputs("-a applies only to iBoot, which builds the kernel command line\n", stderr); goto failure;
     }
-    if (ios1 && (partition || ramdisk || setenv || ticket || remote || local ||
+    if (ios1 && (partition || ramdisk || setenv || keep_part || ticket || remote || local ||
                  jump || retags || dualboot || uart || nand_chips || ppn_pools)) {
         fputs("This option is not implemented for iPhone OS 1 IMG2 loaders\n", stderr); goto failure;
     }
@@ -187,6 +191,7 @@ int kairos_arm32_main(int argc, char **argv) {
     if (rsa) APPLY(img2 ? ib32_patch_ios1_img2(&image) : ib32_patch_rsa_check(&image));
     if (partition) APPLY(ib32_patch_boot_partition(&image, os >= 9));
     if (ramdisk) APPLY(ib32_patch_boot_ramdisk(&image));
+    if (keep_part) APPLY(ib32_patch_keep_env_partition(&image));
     if (nvram) {
         struct iboot64_img view = {0};
         view.buf = image.buf;view.len = image.len;

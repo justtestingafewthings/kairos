@@ -1911,3 +1911,63 @@ int ib32_patch_env_boot_args(struct iboot_img *i) {
            start, code, dest);
     return 1;
 }
+
+static uint32_t ib32_cstr_addr(struct iboot_img* iboot_in, const char* str) {
+    size_t n = strlen(str) + 1;
+    const uint8_t* buf = iboot_in->buf;
+    for (const uint8_t* p = buf; (p = memmem(p, iboot_in->len - (p - buf), str, n)); p++)
+        if (p == buf || !p[-1])
+            return (uint32_t)IB32_ADDRESS(iboot_in, p);
+    return 0;
+}
+
+static uint32_t ib32_ldr_lit(struct iboot_img* iboot_in, size_t off, unsigned* rd) {
+    const uint8_t* buf = iboot_in->buf;
+    uint16_t h = (uint16_t)(buf[off] | buf[off + 1] << 8);
+    if ((h & 0xF800) != 0x4800) return 0;
+    size_t lit = ((off + 4) & ~(size_t)3) + (size_t)(h & 0xFF) * 4;
+    if (lit + 4 > iboot_in->len) return 0;
+    *rd = h >> 8 & 7;
+    return (uint32_t)(buf[lit] | buf[lit + 1] << 8 | buf[lit + 2] << 16 | (uint32_t)buf[lit + 3] << 24);
+}
+
+/* The default boot-partition=0 setenv would replace the value the powdersn0w exploit leaves in NVRAM. */
+int ib32_patch_keep_env_partition(struct iboot_img* iboot_in) {
+    uint32_t path = ib32_cstr_addr(iboot_in, "/System/Library/Caches/com.apple.kernelcaches/kernelcache");
+    uint32_t bpath = ib32_cstr_addr(iboot_in, "boot-path");
+    uint32_t part = ib32_cstr_addr(iboot_in, "boot-partition");
+    uint8_t* buf = iboot_in->buf;
+    unsigned rd;
+    if (!path || !bpath || !part) {
+        printf("%s: Unable to find the kernelcache path, boot-path or boot-partition string\n", __FUNCTION__);
+        return 0;
+    }
+    for (size_t i = 0; i + 2 <= iboot_in->len; i += 2) {
+        if (ib32_ldr_lit(iboot_in, i, &rd) != path || rd != 1) continue;
+        size_t key = 0;
+        for (size_t back = 2; back <= 8 && back <= i && !key; back += 2)
+            if (ib32_ldr_lit(iboot_in, i - back, &rd) == bpath && rd == 0) key = i - back;
+        if (key < 4) continue;
+        /* BL, or BLX Rm since iOS 10.3 */
+        uint16_t h = (uint16_t)(buf[key - 2] | buf[key - 1] << 8);
+        uint16_t h1 = (uint16_t)(buf[key - 4] | buf[key - 3] << 8);
+        size_t call;
+        bool nopped = h == 0xBF00, found = false;
+        if ((h1 & 0xF800) == 0xF000 && (h & 0xD000) == 0xD000) call = key - 4;
+        else if ((h & 0xFF87) == 0x4780) call = key - 2;
+        else if (nopped) call = key - (h1 == 0xBF00 ? 4 : 2);
+        else continue;
+        for (size_t k = 2; k <= 0x20 && k <= call; k += 2)
+            if (ib32_ldr_lit(iboot_in, call - k, &rd) == part && rd == 0) found = true;
+        if (!found) continue;
+        if (nopped) {
+            printf("%s: The boot-partition setenv at %p is already patched\n", __FUNCTION__, (void*)call);
+            return 1;
+        }
+        printf("%s: NOP boot-partition setenv (%zu bytes) at %p\n", __FUNCTION__, key - call, (void*)call);
+        memcpy(buf + call, "\x00\xbf\x00\xbf", key - call);
+        return 1;
+    }
+    printf("%s: Unable to find the default boot-partition setenv\n", __FUNCTION__);
+    return 0;
+}

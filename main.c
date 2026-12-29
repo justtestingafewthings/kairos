@@ -48,6 +48,7 @@ int main(int argc, char* argv[]) {
 		printf("\t--remote-boot\t\tforce remote boot (ARM32, ARM64)\n");
 		printf("ARM32 options: --ticket\n");
 		printf("\t--boot-partition --boot-ramdisk --setenv\n");
+		printf("\t--keep-env-partition\tkeep the NVRAM boot-partition over the default\n");
 		printf("\t--433 --dualboot\n");
 		printf("\t--retag <old> <new>\tload the new img3 type in place of old\n");
 		printf("\t--nand-chips\t\tadd later NAND chips (iPhone 4, iPod touch 4 iOS 3.x/4.x iBoot/iBEC/iBSS,\n");

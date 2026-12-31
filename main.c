@@ -51,6 +51,9 @@ int main(int argc, char* argv[]) {
 		printf("\t--keep-env-partition\tkeep the NVRAM boot-partition over the default\n");
 		printf("\t--433 --dualboot\n");
 		printf("\t--retag <old> <new>\tload the new img3 type in place of old\n");
+		printf("\t--img3-constraints\tskip the img3 constraint tag checks (SDOM, PROD, CHIP, ECID, ...)\n");
+		printf("\t--kernelcache <name>\tload com.apple.kernelcaches/<name> (up to 11 characters)\n");
+		printf("\t--keep-epoch-16\t\tkeep a fused security epoch of 16 instead of raising it to 17 (iOS 4.3.x)\n");
 		printf("\t--nand-chips\t\tadd later NAND chips (iPhone 4, iPod touch 4 iOS 3.x/4.x iBoot/iBEC/iBSS,\n");
 		printf("\t\t\t\tiPad 2 (iPad2,1-2,3) iOS 4.3.x/5.0.x iBoot/iBEC)\n");
 		printf("\t--ppn-pools\t\tsingle-CE FMI and pool partitions (iPhone 4S iOS 5 iBoot/iBEC),\n");

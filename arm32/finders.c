@@ -47,6 +47,17 @@ static void* ib32_tag_load(struct iboot_img* iboot_in, uint32_t tag) {
     return ib32_find_next_LDR_insn_with_value(iboot_in, tag);
 }
 
+/* The call that checks a constraint tag, or the movs r0,#0 pair --rsa left there. */
+void* ib32_find_tag_check(struct iboot_img* iboot_in, uint32_t tag) {
+    unsigned char* ldr = ib32_tag_load(iboot_in, tag);
+    for(unsigned char* p = ldr ? ldr + 2 : NULL; p && p < ldr + 0x40 && ib32_image_contains(iboot_in, p, 4); p += 2) {
+        uint16_t h0 = p[0] | p[1] << 8, h1 = p[2] | p[3] << 8;
+        if((h0 == 0x2000 && h1 == 0x2000) || ((h0 & 0xf800) == 0xf000 && (h1 & 0xd000) == 0xd000))
+            return p;
+    }
+    return NULL;
+}
+
 void* ib32_find_ldr_ecid(struct iboot_img* iboot_in) {
     printf("%s: Entering...\n", __FUNCTION__);
 

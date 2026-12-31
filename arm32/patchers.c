@@ -515,6 +515,73 @@ static size_t ib32_find_bare_epoch_wrapper(const struct iboot_img *i, size_t *fu
     return found;
 }
 
+int ib32_patch_img3_constraints(struct iboot_img* iboot_in) {
+    static const uint32_t tags[] = {'SDOM','PROD','OVRD','CHIP','TYPE','SEPO','CEPO','BORD','ECID'};
+    int patched = 0;
+    for (size_t t = 0; t < sizeof(tags) / sizeof(*tags); ++t) {
+        char name[5] = {tags[t] >> 24, tags[t] >> 16, tags[t] >> 8, tags[t], 0};
+        uint8_t *call = ib32_find_tag_check(iboot_in, tags[t]);
+        if (!call) {
+            printf("%s: No %s check\n", __FUNCTION__, name);
+            continue;
+        }
+        if (call[0] != 0x00 || call[1] != 0x20 || call[2] != 0x00 || call[3] != 0x20) {
+            printf("%s: Patching %s check at %#zx\n", __FUNCTION__, name, (size_t)IB32_FILE_OFFSET(iboot_in, call));
+            ib32_store32(call, bswap32(0x00200020));
+        }
+        ++patched;
+    }
+    if (!patched) printf("%s: Found no img3 constraint checks\n", __FUNCTION__);
+    return patched > 0;
+}
+
+int ib32_patch_kernelcache_name(struct iboot_img* iboot_in, const char *name) {
+    static const char path[] = "/System/Library/Caches/com.apple.kernelcaches/kernelcache";
+    const size_t base = sizeof(path) - 1 - strlen("kernelcache");
+    uint8_t *b = iboot_in->buf, *hit = memmem(b, iboot_in->len, path, sizeof(path));
+    size_t n = strlen(name);
+    if (!n || n > strlen("kernelcache") || strchr(name, '/')) {
+        printf("%s: The kernelcache name must be 1 to 11 characters without '/'\n", __FUNCTION__);
+        return 0;
+    }
+    if (!hit || memmem(hit + 1, iboot_in->len - (size_t)(hit + 1 - b), path, sizeof(path))) {
+        printf("%s: Failed to find a unique kernelcache path\n", __FUNCTION__);
+        return 0;
+    }
+    memset(hit + base, 0, strlen("kernelcache"));
+    memcpy(hit + base, name, n);
+    printf("%s: Kernelcache path at %#zx now ends in %s\n", __FUNCTION__, (size_t)(hit - b), name);
+    return 1;
+}
+
+/* iOS 4.3.x raises a fused security epoch of 16 to 17: bl fuse; cmp r0,#16; it ls; movls r0,#17 */
+int ib32_patch_keep_epoch_16(struct iboot_img* iboot_in) {
+    static const uint8_t reader[] = {0x00,0x68,0x40,0x0a,0x00,0xf0,0x7f,0x00,0x70,0x47};
+    const uint8_t *b = iboot_in->buf, *hit = memmem(b, iboot_in->len, reader, sizeof(reader));
+    if (!hit || hit - b < 2 || memmem(hit + 1, iboot_in->len - (size_t)(hit + 1 - b), reader, sizeof(reader))) {
+        printf("%s: Failed to find the security epoch fuse reader\n", __FUNCTION__);
+        return 0;
+    }
+    size_t fuse = (size_t)(hit - b) - 2, found = SIZE_MAX;
+    for (size_t p = 0; p + 14 <= iboot_in->len; p += 2) {
+        if (ios1_h(iboot_in, p) != 0xb580 || ios1_h(iboot_in, p + 2) != 0xaf00 || ios1_bl(iboot_in, p + 4) != fuse ||
+            ios1_h(iboot_in, p + 8) != 0x2810 || ios1_h(iboot_in, p + 10) != 0xbf98 ||
+            ios1_h(iboot_in, p + 12) != 0x2011) continue;
+        if (found != SIZE_MAX) {
+            printf("%s: Found more than one security epoch clamp\n", __FUNCTION__);
+            return 0;
+        }
+        found = p + 8;
+    }
+    if (found == SIZE_MAX) {
+        printf("%s: Failed to find the security epoch clamp\n", __FUNCTION__);
+        return 0;
+    }
+    ib32_store16((uint8_t*)iboot_in->buf + found, 0x280f);
+    printf("%s: Patched the security epoch clamp at %#zx\n", __FUNCTION__, found);
+    return 1;
+}
+
 /* Jump from iBoot to iOS 4.3.3 or lower iBoot via go command */
 int ib32_patch_433orlower_jumpiBoot(struct iboot_img* iboot_in) {
     printf("%s: Entering...\n", __FUNCTION__);

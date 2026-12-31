@@ -22,7 +22,8 @@ int kairos_arm32_main(int argc, char **argv) {
     bool kaslr = false, jump = false, dualboot = false, uart = false;
     const char *retag_from[8], *retag_to[8];
     int retags = 0;
-    bool rsa = false, nvram = false, nand_chips = false, ppn_pools = false;
+    bool rsa = false, nvram = false, nand_chips = false, ppn_pools = false, constraints = false, epoch16 = false;
+    const char *kernelcache = NULL;
     for (int i = 3; i < argc; ++i) {
         const char *option = argv[i];
         if (!strcmp(option, "-b") && i + 1 < argc) boot_args = argv[++i];
@@ -60,6 +61,9 @@ int kairos_arm32_main(int argc, char **argv) {
             ++retags;
         }
         else if (!strcmp(option, "--dualboot")) dualboot = true;
+        else if (!strcmp(option, "--img3-constraints")) constraints = true;
+        else if (!strcmp(option, "--keep-epoch-16")) epoch16 = true;
+        else if (!strcmp(option, "--kernelcache") && i + 1 < argc) kernelcache = argv[++i];
         else if (!strcmp(option, "--early-uart")) uart = true;
         else if (!strcmp(option, "--nand-chips")) nand_chips = true;
         else if (!strcmp(option, "--ppn-pools")) ppn_pools = true;
@@ -144,7 +148,7 @@ int kairos_arm32_main(int argc, char **argv) {
         fputs("-a applies only to iBoot, which builds the kernel command line\n", stderr); goto failure;
     }
     if (ios1 && (partition || ramdisk || setenv || keep_part || ticket || remote || local ||
-                 jump || retags || dualboot || uart || nand_chips || ppn_pools)) {
+                 jump || retags || dualboot || uart || nand_chips || ppn_pools || constraints || epoch16 || kernelcache)) {
         fputs("This option is not implemented for iPhone OS 1 IMG2 loaders\n", stderr); goto failure;
     }
     if (ios1 && !image.VERS)
@@ -189,6 +193,10 @@ int kairos_arm32_main(int argc, char **argv) {
         APPLY(ib32_patch_cmd_handler(&image, command, address));
     }
     if (rsa) APPLY(img2 ? ib32_patch_ios1_img2(&image) : ib32_patch_rsa_check(&image));
+    /* after --rsa, whose tag finders take the first call after the tag load */
+    if (constraints) APPLY(ib32_patch_img3_constraints(&image));
+    if (epoch16) APPLY(ib32_patch_keep_epoch_16(&image));
+    if (kernelcache) APPLY(ib32_patch_kernelcache_name(&image, kernelcache));
     /* --boot-partition overwrites the string this one looks for on iOS 9+ */
     if (keep_part) APPLY(ib32_patch_keep_env_partition(&image));
     if (partition) APPLY(ib32_patch_boot_partition(&image, os >= 9));

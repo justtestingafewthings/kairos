@@ -47,6 +47,7 @@ void* ib32_find_ldr_ecid(struct iboot_img* iboot_in);
 void* ib32_find_ldr_bord(struct iboot_img* iboot_in);
 void* ib32_find_ldr_prod(struct iboot_img* iboot_in);
 void* ib32_find_ldr_sepo(struct iboot_img* iboot_in);
+void* ib32_find_tag_check(struct iboot_img* iboot_in, uint32_t tag);
 void* ib32_find_boot_partition_ldr(struct iboot_img* iboot_in);
 void* ib32_find_boot_ramdisk_ldr(struct iboot_img* iboot_in);
 void* ib32_find_bl_verify_shsh_5_6_7(struct iboot_img* iboot_in);

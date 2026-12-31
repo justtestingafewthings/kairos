@@ -1164,7 +1164,7 @@ int ib32_patch_ticket_check(struct iboot_img* iboot_in) {
         return 0;
     }
     char *last_branch = ib32_branch_search(next_pop,0x20,1);
-    char *prev_mov_r0_fail = ib32_pattern_search(next_pop, 0x20, bswap32(0x4ff0ff30), bswap32(0x4ff0ff30), -2);
+    char *prev_mov_r0_fail = ib32_pattern_search(next_pop, 0x20, bswap32(0x4ff0ff30), 0xFFFFFFFF, -2);
 
     if (prev_mov_r0_fail && (!last_branch || prev_mov_r0_fail > last_branch)) {
         printf("%s: Detected prev_mov_r0_fail at %p...\n", __FUNCTION__, (void*) IB32_FILE_OFFSET(iboot_in, prev_mov_r0_fail));

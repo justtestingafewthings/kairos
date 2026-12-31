@@ -156,7 +156,7 @@ void* ib32_find_rsa_check_3_4(struct iboot_img* iboot_in) {
 
     /* Look for MOVS R1, #0x14 (hacky) as it seems to be used throughout multiple devices */
 
-    void* movs_insn = ib32_pattern_search(ldr_cert + 0x30, 0x100, bswap16(MOVS_R1_0x14), bswap16(MOVS_R1_0x14), 2);
+    void* movs_insn = ib32_pattern_search(ldr_cert + 0x30, 0x100, bswap16(MOVS_R1_0x14), 0xFFFF, 2);
     if (!movs_insn) {
         printf("%s: Failed to find MOVS R1, #0x14!\n", __FUNCTION__);
         return 0;
@@ -220,20 +220,14 @@ void* ib32_find_rsa_check_3_4(struct iboot_img* iboot_in) {
 
     printf("%s: Found BL 3 instruction xref at %p\n", __FUNCTION__, (void*) IB32_FILE_OFFSET(iboot_in, bl_insn_3_xref));
 
-    void* rsa_mov_neg1 = ib32_pattern_search(bl_insn_3_xref, 0x200, bswap32(MOVW_R0_NEG_1), bswap32(MOVW_R0_NEG_1), 1);
+    void* rsa_mov_neg1 = ib32_pattern_search(bl_insn_3_xref, 0x200, bswap32(MOVW_R0_NEG_1), 0xFFFFFFFF, 1);
     if(!rsa_mov_neg1) {
         printf("%s: Failed to find MOV.W R0, #0xFFFFFFFF!\n", __FUNCTION__);
 
-        void* rsa_movs_1 = ib32_pattern_search(bl_insn_3_xref + 0x160, 0x10, bswap32(MOV_NEGS_R0_1), bswap32(MOV_NEGS_R0_1), 1);
+        void* rsa_movs_1 = ib32_pattern_search(bl_insn_3_xref, 0x200, bswap32(MOV_NEGS_R0_1), 0xFFFFFFFF, 1);
         if(!rsa_movs_1) {
-            printf("%s: Failed to find MOVS R0, #1; NEGS R0, R0! Adjusting offset!\n", __FUNCTION__);
-
-            void* rsa_movs_2 = ib32_pattern_search(bl_insn_3_xref + 0x150, 0x10, bswap32(MOV_NEGS_R0_1), bswap32(MOV_NEGS_R0_1), 1);
-            if (!rsa_movs_2) {
-                printf("%s: Failed to find MOVS R0, #1; NEGS R0, R0!\n", __FUNCTION__);
-                return 0;
-            }
-            rsa_movs_1 = rsa_movs_2;
+            printf("%s: Failed to find MOVS R0, #1; NEGS R0, R0!\n", __FUNCTION__);
+            return 0;
         }
 
         printf("%s: Found MOVS R0, #1; NEGS R0, R0 at %p\n", __FUNCTION__, (void*) IB32_FILE_OFFSET(iboot_in, rsa_movs_1));

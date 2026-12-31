@@ -171,6 +171,11 @@ int main(int argc, char* argv[]) {
 	}
 	fclose(fp);
 	LOG("Patching %s\n",inFile);
+	if(!memcmp(iboot_in.buf, "bvx", 3) && memchr("12-n", ((uint8_t *)iboot_in.buf)[3], 4)) {
+		WARN("%s is LZFSE-compressed, kairos needs an uncompressed image\n",inFile);
+		free(iboot_in.buf);
+		return 1;
+	}
 	if(has_magic(iboot_in.buf)) {
 		WARN("%s does not appear to be stripped\n",inFile);
 		free(iboot_in.buf);

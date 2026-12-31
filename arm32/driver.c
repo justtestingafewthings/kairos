@@ -129,13 +129,9 @@ int kairos_arm32_main(int argc, char **argv) {
     if (!exact)
         fprintf(stderr, "[!] iBoot-%u is not explicitly supported, pivoting to the nearest known "
                 "iBoot-%d..%d (iOS %d patch set)\n", image.VERS, known->low, known->high, known->os);
-    if (uart && os < 5) {
-        if (!memcmp(bytes + 0x200, "SecureROM for s5l8900xwtf",
-                    sizeof("SecureROM for s5l8900xwtf") - 1))
-            fputs("WTF does not support --early-uart\n", stderr);
-        else
-            fputs("Pre-iOS 5 iBSS already logs to UART, so --early-uart is unsupported\n", stderr);
-        goto failure;
+    if (uart && !memcmp(bytes + 0x200, "SecureROM for s5l8900xwtf",
+                        sizeof("SecureROM for s5l8900xwtf") - 1)) {
+        fputs("WTF has no UART driver, so --early-uart is unsupported\n", stderr); goto failure;
     }
     if (kaslr && os < 6) {
         fputs("Kernel address randomization requires iOS 6 or later\n", stderr); goto failure;
@@ -148,7 +144,7 @@ int kairos_arm32_main(int argc, char **argv) {
         fputs("-a applies only to iBoot, which builds the kernel command line\n", stderr); goto failure;
     }
     if (ios1 && (partition || ramdisk || setenv || keep_part || ticket || remote || local ||
-                 jump || retags || dualboot || uart || nand_chips || ppn_pools || constraints || epoch16 || kernelcache)) {
+                 jump || retags || dualboot || nand_chips || ppn_pools || constraints || epoch16 || kernelcache)) {
         fputs("This option is not implemented for iPhone OS 1 IMG2 loaders\n", stderr); goto failure;
     }
     if (ios1 && !image.VERS)

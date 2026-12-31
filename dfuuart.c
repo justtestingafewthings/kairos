@@ -3,6 +3,7 @@
 #include "dfuuart.h"
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static uint16_t du_half(const uint8_t *b, size_t p) {
@@ -42,8 +43,16 @@ static int du_setter(const uint8_t *b, size_t n, size_t p, uint32_t base) {
 /* p is the setter call, next the instruction after it */
 static int du_argument(const uint8_t *b, size_t n, size_t p, size_t next) {
     if (p < 0x350 || p > n || n - p < 2 || du_call(b,n,next) == SIZE_MAX) return 0;
+    unsigned value = du_half(b,p-2);
+    /* iPhone OS 1.0 LLB reads the GPIO value through the stack */
+    unsigned copy = du_half(b,p-4);
+    if ((copy & 0xfff8) == 0x4668 && du_call(b,n,p-8) != SIZE_MAX) {
+        unsigned a = du_half(b,p-12), c = du_half(b,p-10);
+        if (!((a == 0x4669 && c == 0x2001) || (a == 0x2001 && c == 0x4669))) return 0;
+        return value == 0x2003 || value == (0x7800 | (copy & 7) << 3);
+    }
     if (du_call(b,n,p-6) == SIZE_MAX) return 0;
-    unsigned value = du_half(b,p-2), a = du_half(b,p-10), c = du_half(b,p-8);
+    unsigned a = du_half(b,p-10), c = du_half(b,p-8);
     if (a == 0x2001) { a = c; }
     else if (c != 0x2001) return 0;
     unsigned reg, displacement;
@@ -87,13 +96,17 @@ static int du_thumb_string(const uint8_t *b, size_t n, size_t p, uint32_t base) 
     return pointer >= base && pointer - base <= n - sizeof("debug-uarts") &&
            !memcmp(b + (pointer - base), "debug-uarts", sizeof("debug-uarts"));
 }
-/* ldr r0,="debug-uarts"; movs r1,#0; bl env_get_uint; p is the setter call */
+static int du_r1_writer(unsigned h) {
+    return (h & 0xff00) == 0x2100 || (h & 0xff87) == 0x4601 || (h & 0xffc7) == 0x1c01;
+}
+/* ldr r0,="debug-uarts" and r1 in either order, then bl env_get_uint; p is the setter call */
 static int du_nvram_argument(const uint8_t *b, size_t n, size_t p, uint32_t base, size_t *getter) {
     if (p < 0x348) return 0;
     int forced = du_word(b,p-4) == 0xbf002003;
     size_t call = forced ? SIZE_MAX : du_call(b,n,p-4);
     if (!forced && call == SIZE_MAX) return 0;
-    if (du_half(b,p-6) != 0x2100 || !du_thumb_string(b,n,p-8,base)) return 0;
+    if (!du_thumb_string(b,n,p-6,base) &&
+        !(du_thumb_string(b,n,p-8,base) && du_r1_writer(du_half(b,p-6)))) return 0;
     *getter = call;
     return 1;
 }
@@ -176,13 +189,18 @@ static int du_a64_nvram_argument(const uint8_t *b, size_t n, size_t p, size_t *g
     return 0;
 }
 /* Whether the image reads debug-uarts from NVRAM */
-static int du_stage2(const uint8_t *b) {
+static int du_stage2(const uint8_t *b, size_t n) {
     static const size_t at[] = {0x200, 0x280}; /* 0x280 in mBoot-era headers */
     for (unsigned i = 0; i < 2; i++) {
         const char *banner = (const char *)b + at[i];
         if (!strncmp(banner,"iBEC for ",9) || !strncmp(banner,"iBootStage2 for ",16) ||
             !strncmp(banner,"iBoot for ",10)) return 1;
+        if (!strncmp(banner,"iBSS for ",9)) /* stage 1 from iBoot-1219 (iOS 5) */
+            return !memcmp(b+0x280,"iBoot-",6) && strtoul((const char *)b+0x286,NULL,10) < 1219;
+        if (!strncmp(banner,"LLB for ",8) || !strncmp(banner,"iBootStage1 for ",16)) return 0;
     }
+    for (size_t p = 0x40; p + sizeof("debug-uarts") <= n; p++) /* IMG2, no banner */
+        if (!memcmp(b+p,"debug-uarts",sizeof("debug-uarts"))) return 1;
     return 0;
 }
 #define DU_MAX_NVRAM 8
@@ -207,13 +225,13 @@ static int du_is_nvram(const struct du_sites *s, size_t at) {
     for (unsigned i = 0; i < s->count; i++) if (s->nvram[i] == at) return 1;
     return 0;
 }
-static int du_apply(uint8_t *b, const struct du_sites *s, const uint8_t *early_op,
+static int du_apply(uint8_t *b, size_t n, const struct du_sites *s, const uint8_t *early_op,
                     size_t early_width, const uint8_t *nvram_op, size_t nvram_width, const char *arch) {
     if (s->ambiguous) {
         fprintf(stderr,"[!] Ambiguous %s UART initialization, no changes made\n",arch);
         return -1;
     }
-    int stage2 = du_stage2(b);
+    int stage2 = du_stage2(b,n);
     if (stage2 ? !s->count : s->early == SIZE_MAX) {
         fprintf(stderr,"[!] Could not validate %s %s UART initialization, no changes made\n",
                 arch,stage2?"debug-uarts":"early");
@@ -248,7 +266,7 @@ static int du_a64_patch(uint8_t *b,size_t n) {
             if (variant ? du_a64e_argument(b,n,p) : du_a64_argument(b,n,p)) du_early(&s,p-4,target);
         }
     static const uint8_t op[4] = {0x60,0x00,0x80,0x52}; /* mov w0,#3 */
-    return du_apply(b,&s,op,4,op,4,"ARM64");
+    return du_apply(b,n,&s,op,4,op,4,"ARM64");
 }
 int dfu_uart_patch(void *buffer, size_t length) {
     uint8_t *b = buffer;
@@ -272,5 +290,5 @@ int dfu_uart_patch(void *buffer, size_t length) {
     }
     /* movs r0,#3 over the ldrb; movs r0,#3; nop over bl env_get_uint */
     static const uint8_t early[2] = {0x03,0x20}, nvram[4] = {0x03,0x20,0x00,0xbf};
-    return du_apply(b,&s,early,2,nvram,4,"Thumb");
+    return du_apply(b,length,&s,early,2,nvram,4,"Thumb");
 }

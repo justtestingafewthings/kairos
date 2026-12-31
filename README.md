@@ -12,7 +12,7 @@ Patches include:
 * kernel debug (`-d` / `--debug`)
 * command handler modification (`-c`)
 * kernel address randomization removal (`--disable-kaslr`, iOS 6+)
-* early iBSS/LLB UART initialization (`--early-uart`, iOS 5+)
+* early UART initialization (`--early-uart`, iOS 5+)
 * forced local or remote boot (`--local-boot`, `--remote-boot`); before iOS 10 this forces `auto-boot` on or off
 * ARM32 ticket, partition, ramdisk, environment, image retag and dualboot patches
 * keep the NVRAM `boot-partition` instead of the default `boot-partition=0` (`--keep-env-partition`, ARM32)
